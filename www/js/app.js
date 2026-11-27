@@ -214,6 +214,7 @@
     });
     t += '</tbody></table>';
     el.appendChild(h('div', { class: 'card table-wrap', html: '<div class="leg-head"><b>' + esc(g.settings.mode === 'house' ? 'House rules (+1/+2/+3, green then bullseye)' : g.settings.mode === 'any' ? 'Any segment' : g.settings.mode) + (g.settings.mode !== 'house' && g.settings.includeBull ? ' · with bull' : '') + '</b></div>' + t }));
+    if (SD.tips && SD.tips.atwGameSummary) rank.forEach(function (id) { var s = SD.tips.atwGameSummary(g, id); if (s) el.appendChild(s); });
     var turns = '<table class="turn-table"><thead><tr><th>Player</th><th>Target</th><th>Darts</th><th>Hits</th></tr></thead><tbody>';
     g.turns.forEach(function (tu) {
       var tgt = st.seq[Math.min(tu.remainingBefore, st.seq.length - 1)];

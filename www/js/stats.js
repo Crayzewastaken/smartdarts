@@ -204,7 +204,8 @@
       if (t.playerId !== pid) return;
       (t.darts || []).forEach(function (d) {
         acc.darts.push(d);
-        if (isDoubleTarget(d.target)) { acc.dblAtt++; if (hitTarget(d)) acc.dblHit++; }
+        // ATW bullseye stages are not double attempts; ATW doubles/trebles modes are genuine bed attempts
+        if (isDoubleTarget(d.target) && !(g.type === 'atw' && d.target.seg === 25)) { acc.dblAtt++; if (hitTarget(d)) acc.dblHit++; }
         if (isTrebleTarget(d.target)) { acc.trbAtt++; if (hitTarget(d)) acc.trbHit++; }
       });
     });
@@ -320,6 +321,28 @@
     _isDoubleTarget: isDoubleTarget
   };
 
+  /* ATW hit relative to the dart's own target: mult 1 on 1–20 = any bed of that number, green = either bull */
+  function atwHit(d) {
+    var tg = d && d.target;
+    if (!tg || !d.seg) return false;
+    if (tg.seg === 25) return d.seg === 25 && (tg.mult !== 2 || d.mult === 2);
+    if (d.seg !== tg.seg) return false;
+    return (tg.mult || 1) === 1 ? d.mult >= 1 : d.mult === tg.mult;
+  }
+  function atwHeatmap(container, darts) {
+    if (!U.heatmap(container, [], {})) return;
+    var svg = container.querySelector('svg');
+    if (!svg) return;
+    var NS = 'http://www.w3.org/2000/svg', g = document.createElementNS(NS, 'g'), miss = '', hit = '';
+    darts.forEach(function (d) {
+      var c = '<circle cx="' + d.x.toFixed(1) + '" cy="' + d.y.toFixed(1) + '" r="4" class="b-hm-' + (atwHit(d) ? 'hit' : 'miss') + '"/>';
+      if (atwHit(d)) hit += c; else miss += c;
+    });
+    g.setAttribute('class', 'b-hm-atw');
+    g.innerHTML = miss + hit; // hits on top
+    svg.appendChild(g);
+  }
+
   /* ---------- 'stats' route ---------- */
   var view = { type: 'all', period: 'all' };
 
@@ -429,8 +452,13 @@
         html += '<section class="b-card"><h3 class="b-h3">Visit score distribution</h3>' + distBars(s.scoreBuckets) + '</section>';
       }
 
-      html += '<section class="b-card"><h3 class="b-h3">Where your darts land <small class="b-muted">' + s.darts.length + ' darts</small></h3>' +
-        '<div class="b-heat" id="b-stats-heat"></div></section>';
+      var atwHeat = view.type === 'atw';
+      var heatDarts = atwHeat ? s.darts.filter(function (d) { return !d.estimated && typeof d.x === 'number' && typeof d.y === 'number' && d.target; }) : null;
+      html += '<section class="b-card"><h3 class="b-h3">Where your darts land <small class="b-muted">' + (atwHeat ? heatDarts.length : s.darts.length) + ' darts</small></h3>' +
+        '<div class="b-heat" id="b-stats-heat"></div>' +
+        (atwHeat ? '<div class="b-legend sm"><span><i class="b-lg-hit"></i>hit its number</span><span><i class="b-lg-miss"></i>missed its number</span></div>' +
+          '<p class="b-muted b-small">Each dart is judged against the number you were on when you threw it.' + (s.darts.length > heatDarts.length ? ' ' + (s.darts.length - heatDarts.length) + ' keypad / Hit / Miss darts have no real position and are not shown.' : '') +
+          ' <button type="button" class="b-link" data-act="atw-tips">Drift per number →</button></p>' : '') + '</section>';
 
       // records
       var rec = [
@@ -452,12 +480,14 @@
       html += '<button class="b-btn primary b-wide" data-act="tips">🎯 Coaching tips for ' + U.esc(U.pname(view.playerId)) + '</button>';
       root.innerHTML = html;
       var hm = root.querySelector('#b-stats-heat');
-      if (hm) U.heatmap(hm, s.darts.filter(function (d) { return typeof d.x === 'number' && typeof d.y === 'number'; }), {});
+      if (hm && atwHeat) atwHeatmap(hm, heatDarts);
+      else if (hm) U.heatmap(hm, s.darts.filter(function (d) { return typeof d.x === 'number' && typeof d.y === 'number'; }), {});
     }
 
     U.on(root, 'change', '#b-stats-player', function (e, t) { view.playerId = t.value; U.lastPlayer = t.value; draw(); });
     U.on(root, 'click', '[data-chip]', function (e, t) { view[t.getAttribute('data-chip')] = t.getAttribute('data-val'); draw(); });
-    U.on(root, 'click', '[data-act="tips"]', function () { U.go('tips', { playerId: view.playerId }); });
+    U.on(root, 'click', '[data-act="tips"]', function () { U.go('tips', { playerId: view.playerId, mode: view.type === 'atw' ? 'atw' : undefined }); });
+    U.on(root, 'click', '[data-act="atw-tips"]', function () { U.go('tips', { playerId: view.playerId, mode: 'atw' }); });
     U.on(root, 'click', '[data-act="play"]', function () { U.go('home'); });
     draw();
   }

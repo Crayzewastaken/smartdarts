@@ -89,6 +89,93 @@
   function nextPow2(n) { var p = 1; while (p < n) p *= 2; return p; }
   function legsToWin(st) { return Math.ceil(((st && st.legs) || 1) / 2); }
 
+  /* ---------- per-stage match length ----------
+   * t.settings.legs / t.settings.legsMode = default (fallback for old tournaments without roundLegs)
+   * t.roundLegs = { group: n, ko: { [round]: n }, mode: { group: 'bo'|'ft', ko: { [round]: 'bo'|'ft' } } }
+   *   n is always "best of n" (odd); "first to k" is stored as 2k-1 and only the display mode differs.
+   *   'group' covers both group-stage (groups_ko) and league (roundrobin) matches. */
+  var LEGS_MAX = 21;
+  function normLegs(n) {
+    if (SD.gameUI && SD.gameUI.normLegs) return SD.gameUI.normLegs(n);
+    n = Math.round(+n || 1); if (n < 1) n = 1; if (n % 2 === 0) n += 1; return Math.min(LEGS_MAX, n);
+  }
+  function validLegs(n) { return typeof n === 'number' && n >= 1 && n % 2 === 1; }
+  function defLegs(t) { return normLegs((t && t.settings && t.settings.legs) || 1); }
+  function defMode(t) { return (t && t.settings && t.settings.legsMode) === 'ft' ? 'ft' : 'bo'; }
+  function stageKey(m) { return m && m.stage === 'ko' ? m.round : 'group'; } // 'group' or KO round number
+  function legsForKey(t, key) {
+    var rl = t && t.roundLegs, v = null;
+    if (rl) v = key === 'group' ? rl.group : (rl.ko ? rl.ko[key] : null);
+    return validLegs(v) ? v : defLegs(t);
+  }
+  function modeForKey(t, key) {
+    var rl = t && t.roundLegs, md = rl && rl.mode, v = null;
+    if (md) v = key === 'group' ? md.group : (md.ko ? md.ko[key] : null);
+    if (v === 'ft' || v === 'bo') return v;
+    // no explicit mode for this stage: only inherit the default's mode if the stage also uses the default length
+    var explicit = rl && (key === 'group' ? validLegs(rl.group) : (rl.ko && validLegs(rl.ko[key])));
+    return explicit ? 'bo' : defMode(t);
+  }
+  /** best-of legs for a tournament match (old tournaments → t.settings.legs) */
+  function legsFor(t, m) { return legsForKey(t, stageKey(m)); }
+  function modeFor(t, m) { return modeForKey(t, stageKey(m)); }
+  function legsText(legs, mode, short) {
+    if (SD.gameUI && SD.gameUI.legsText) return SD.gameUI.legsText(legs, mode, short);
+    legs = normLegs(legs); var k = (legs + 1) / 2;
+    if (legs === 1) return '1 leg';
+    return mode === 'ft' ? (short ? 'FT' + k : 'First to ' + k) : (short ? 'Bo' + legs : 'Best of ' + legs);
+  }
+  function matchLenText(t, m, short) { return legsText(legsFor(t, m), modeFor(t, m), short); }
+  /* number of KO rounds a tournament has (or will have, for groups_ko before the draw) */
+  function koRoundCount(t) {
+    if (t.koRounds) return t.koRounds;
+    if (t.format === 'groups_ko') return expectedKO('groups_ko', 0, t.groups ? t.groups.length : 1);
+    return 0;
+  }
+  function expectedKO(format, n, groupCount) {
+    if (format === 'roundrobin') return 0;
+    var size = format === 'groups_ko' ? 2 * (groupCount || chooseGroups(Math.max(n, MIN_P))) : Math.max(2, n);
+    return Math.round(Math.log(nextPow2(size)) / Math.LN2);
+  }
+  function koShortName(r, R) {
+    var fromEnd = R - r;
+    return fromEnd === 0 ? 'F' : fromEnd === 1 ? 'SF' : fromEnd === 2 ? 'QF' : 'L' + Math.pow(2, fromEnd + 1);
+  }
+  /* list of match-length stages for a tournament: [{key, label, short}] */
+  function stagesOf(format, R) {
+    var out = [];
+    if (format === 'roundrobin') out.push({ key: 'group', label: 'League matches', short: 'League' });
+    if (format === 'groups_ko') out.push({ key: 'group', label: 'Group stage', short: 'Groups' });
+    for (var r = 1; r <= R; r++) out.push({ key: r, label: koRoundName(r, R), short: koShortName(r, R) });
+    return out;
+  }
+  /* a stage has started once any of its matches has a result (not a bye) or a game (finished or live) */
+  function stageStarted(t, key) {
+    var ms = t.matches.filter(function (m) { return !m.bye && stageKey(m) === key; });
+    if (!ms.length) return false;
+    var ids = {};
+    ms.forEach(function (m) { ids[m.id] = 1; });
+    if (ms.some(function (m) { return m.winnerId || m.gameId; })) return true;
+    return U.games(function (g) { return g.tournamentId === t.id && ids[g.matchId]; }).length > 0;
+  }
+  /* human summary, e.g. "Best of 5" or "Groups Bo3 · QF Bo3 · SF Bo5 · F FT4" */
+  function lengthsSummary(t) {
+    var st = stagesOf(t.format, koRoundCount(t));
+    if (!st.length) return legsText(defLegs(t), defMode(t), false);
+    var vals = st.map(function (s) { return { s: s, legs: legsForKey(t, s.key), mode: modeForKey(t, s.key) }; });
+    var same = vals.every(function (v) { return v.legs === vals[0].legs && v.mode === vals[0].mode; });
+    if (same) return legsText(vals[0].legs, vals[0].mode, false);
+    // merge consecutive equal stages: "QF–SF Bo5"
+    var parts = [], i = 0;
+    while (i < vals.length) {
+      var j = i;
+      while (j + 1 < vals.length && vals[j + 1].legs === vals[i].legs && vals[j + 1].mode === vals[i].mode && vals[j + 1].s.key !== 'group' && vals[i].s.key !== 'group') j++;
+      parts.push(((j > i ? vals[i].s.short + '–' + vals[j].s.short : vals[i].s.short) + ' ' + legsText(vals[i].legs, vals[i].mode, true)).replace(/ /g, '\u00a0'));
+      i = j + 1;
+    }
+    return parts.join(' · ');
+  }
+
   /* ---------- seeding ---------- */
   function seedPlayers(ids) {
     var R = (SD.leaderboard && SD.leaderboard.ratings) ? SD.leaderboard.ratings() : {};
@@ -161,6 +248,7 @@
       id: uid(), name: o.name, format: o.format, playerIds: o.playerIds.slice(), settings: o.settings,
       createdAt: Date.now(), status: 'active', winnerId: null, draw: o.draw, matches: [], groups: null, koRounds: 0
     };
+    if (o.roundLegs) t.roundLegs = JSON.parse(JSON.stringify(o.roundLegs));
     var order = o.draw === 'seeded' ? seedPlayers(o.playerIds) : shuffle(o.playerIds);
     t.seeds = order.slice();
     if (o.format === 'knockout') {
@@ -317,7 +405,7 @@
     var cnt = function (p) { return lw.filter(function (x) { return x === p; }).length; };
     var w = game.winnerId, l = w === m.p1 ? m.p2 : m.p1;
     var lW = cnt(w), lL = cnt(l);
-    if (!lW) lW = legsToWin(game.settings || t.settings);
+    if (!lW) lW = legsToWin(game.settings && game.settings.legs ? game.settings : { legs: legsFor(t, m) });
     setResult(t, m, w, lW, lL, game.id, false);
     return true;
   }
@@ -349,13 +437,29 @@
 
   function isReady(m) { return !!(m.p1 && m.p2 && !m.winnerId && !m.bye); }
 
+  function liveGame(t, m) {
+    return U.games(function (g) { return g.tournamentId === t.id && g.matchId === m.id && !g.finishedAt; })
+      .filter(function (g) { return (g.playerIds || []).indexOf(m.p1) >= 0 && (g.playerIds || []).indexOf(m.p2) >= 0; })[0] || null;
+  }
+  /* X01 settings for one match: tournament rules + that stage's match length */
+  function matchSettings(t, m) {
+    var st = JSON.parse(JSON.stringify(t.settings || {}));
+    st.legs = legsFor(t, m);
+    st.legsMode = modeFor(t, m);
+    return st;
+  }
   function play(t, m) {
     if (!SD.games || !SD.games.startX01) { U.toast('X01 game module not available'); return; }
     var tid = t.id, mid = m.id;
-    SD.games.startX01({
-      playerIds: [m.p1, m.p2], settings: JSON.parse(JSON.stringify(t.settings || {})), tournamentId: tid, matchId: mid,
-      onFinish: function (game) { recordGame(tid, mid, game); }
-    });
+    var onFinish = function (game) { recordGame(tid, mid, game); };
+    var live = liveGame(t, m);
+    if (live && SD.games.resume) {
+      // resume the game already in progress instead of starting a second one
+      if (SD.games._finishCallbacks) SD.games._finishCallbacks[live.id] = onFinish;
+      SD.games.resume(live.id);
+      return;
+    }
+    SD.games.startX01({ playerIds: [m.p1, m.p2], settings: matchSettings(t, m), tournamentId: tid, matchId: mid, onFinish: onFinish });
   }
 
   /* ---------- naming ---------- */
@@ -371,11 +475,11 @@
     if (m.stage === 'group') return 'Group ' + t.groups[m.group].name + ' · R' + m.round;
     return 'Round ' + m.round;
   }
-  function settingsText(st) {
+  function rulesText(st) {
     st = st || {};
-    var legs = st.legs || 1;
-    return (st.startScore || 501) + ' · ' + (legs === 1 ? '1 leg' : 'best of ' + legs + ' legs') + (st.doubleOut === false ? ' · straight out' : ' · double out') + (st.doubleIn ? ' · double in' : '');
+    return (st.startScore || 501) + (st.doubleOut === false ? ' · straight out' : ' · double out') + (st.doubleIn ? ' · double in' : '');
   }
+  function tSettingsText(t) { return rulesText(t.settings) + ' · ' + lengthsSummary(t); }
   function progress(t) {
     var ms = t.matches.filter(function (m) { return !m.bye; });
     var done = ms.filter(function (m) { return m.winnerId; }).length;
@@ -387,8 +491,118 @@
     return { done: done, total: total };
   }
 
+  /* ---------- match-length editor rows (DOM) ----------
+   * rows: [{ key, label, legs, mode, tag (html), locked }]; onChange(key, legs, mode) */
+  function legsCtl(o) {
+    if (SD.gameUI && SD.gameUI.legsControl) return SD.gameUI.legsControl(o);
+    // fallback when x01.js is absent: a plain select of best-of values
+    var sel = document.createElement('select');
+    sel.className = 'b-select';
+    for (var n = 1; n <= LEGS_MAX; n += 2) sel.innerHTML += '<option value="' + n + '"' + (n === o.legs ? ' selected' : '') + '>' + legsText(n, 'bo', false) + '</option>';
+    sel.disabled = !!o.disabled;
+    sel.addEventListener('change', function () { if (o.onChange) o.onChange(+sel.value, 'bo'); });
+    return { el: sel, set: function (l) { sel.value = String(l); }, get: function () { return { legs: +sel.value, mode: 'bo' }; } };
+  }
+  function lengthEditor(rows, onChange) {
+    var wrap = document.createElement('div');
+    wrap.className = 'b-lens';
+    var api = { el: wrap, rows: {} };
+    rows.forEach(function (r) {
+      var row = document.createElement('div');
+      row.className = 'b-lenrow' + (r.locked ? ' locked' : '') + (r.cls ? ' ' + r.cls : '');
+      row.setAttribute('data-len', String(r.key));
+      var head = document.createElement('div');
+      head.className = 'b-lenrow-h';
+      head.innerHTML = '<span class="b-lenrow-lbl">' + U.esc(r.label) + '</span><span class="b-lenrow-tag">' + (r.tag || '') + '</span>';
+      var ctl = legsCtl({ legs: r.legs, mode: r.mode, disabled: r.locked, onChange: function (l, md) { onChange(r.key, l, md); } });
+      row.appendChild(head); row.appendChild(ctl.el);
+      wrap.appendChild(row);
+      api.rows[r.key] = { el: row, ctl: ctl, tag: head.querySelector('.b-lenrow-tag') };
+    });
+    return api;
+  }
+
+  /* ---------- presets (create form). len = { def:{legs,mode}, group:{legs,mode}|null, ko:{ [fromEnd]: {legs,mode}|null } } */
+  var PRESETS = [
+    ['same', 'Same every round'],
+    ['build', 'Build up'],
+    ['pro', 'Pro (Bo5 · SF Bo7 · F Bo9)']
+  ];
+  function presetValues(id, def, R, hasGroup) {
+    // → { group: legs|null, ko: { fromEnd: legs } } (null / missing = follow default)
+    var out = { group: null, ko: {} };
+    if (id === 'same') return out;
+    if (id === 'build') {
+      for (var f = 0; f < R; f++) out.ko[f] = Math.min(LEGS_MAX, def + 2 * (R - 1 - f));
+      return out;
+    }
+    if (id === 'pro') {
+      if (hasGroup) out.group = 5;
+      for (var g = 0; g < R; g++) out.ko[g] = g === 0 ? 9 : g === 1 ? 7 : 5;
+    }
+    return out;
+  }
+  function buildLabel(def, R) {
+    if (R < 2) return 'Build up';
+    var top = Math.min(LEGS_MAX, def + 2 * (R - 1));
+    return 'Build up (' + legsText(def, 'bo', true) + ' → F ' + legsText(top, 'bo', true) + ')';
+  }
+
+  /* ---------- edit match lengths of an existing tournament ---------- */
+  function editLengths(t, redraw) {
+    if (!SD.ui || !SD.ui.modal) return;
+    var stages = stagesOf(t.format, koRoundCount(t));
+    var local = {};
+    var rows = stages.map(function (st) {
+      var locked = stageStarted(t, st.key);
+      local[st.key] = { legs: legsForKey(t, st.key), mode: modeForKey(t, st.key) };
+      return { key: st.key, label: st.label, legs: local[st.key].legs, mode: local[st.key].mode, locked: locked,
+        tag: locked ? '<span class="b-badge done">Started</span>' : '' };
+    });
+    var box = document.createElement('div');
+    box.className = 'b-manual b-lenedit';
+    box.innerHTML = '<p class="b-muted b-small">Rounds that have already started keep their length. Changes apply to every match of a round.</p>';
+    var ed = lengthEditor(rows, function (key, l, md) { local[key] = { legs: l, mode: md }; });
+    box.appendChild(ed.el);
+    SD.ui.modal({
+      title: 'Match lengths', body: box,
+      actions: [{ label: 'Cancel' }, { label: 'Save', primary: true, onClick: function () {
+        var tt = getT(t.id); if (!tt) return true;
+        var rl = tt.roundLegs ? JSON.parse(JSON.stringify(tt.roundLegs)) : {};
+        rl.ko = rl.ko || {}; rl.mode = rl.mode || {}; rl.mode.ko = rl.mode.ko || {};
+        var blocked = false;
+        stagesOf(tt.format, koRoundCount(tt)).forEach(function (st) {
+          var cur = { legs: legsForKey(tt, st.key), mode: modeForKey(tt, st.key) }, v = local[st.key] || cur;
+          if (stageStarted(tt, st.key)) { if (v.legs !== cur.legs || v.mode !== cur.mode) blocked = true; v = cur; }
+          if (st.key === 'group') { rl.group = v.legs; rl.mode.group = v.mode; }
+          else { rl.ko[st.key] = v.legs; rl.mode.ko[st.key] = v.mode; }
+        });
+        tt.roundLegs = rl;
+        saveT(tt);
+        U.toast(blocked ? 'Saved — rounds already under way were not changed' : 'Match lengths saved');
+        if (redraw) redraw();
+        return true;
+      } }]
+    });
+  }
+
   /* ---------- rendering: list + create ---------- */
   var createState = null;
+  function newCreateState() {
+    return { name: 'Cup #' + (allT().length + 1), format: 'knockout', draw: 'random', playerIds: U.players().map(function (p) { return p.id; }).slice(0, MAX_P),
+      settings: { startScore: 501, doubleOut: true, doubleIn: false, legs: 3, legsMode: 'bo' },
+      len: { def: { legs: 3, mode: 'bo' }, group: null, ko: {} } };
+  }
+  /* stages + resolved lengths for the current create form */
+  function createStages(c) {
+    var R = expectedKO(c.format, c.playerIds.length);
+    return stagesOf(c.format, R).map(function (st) {
+      var fromEnd = st.key === 'group' ? null : R - st.key;
+      var ov = st.key === 'group' ? c.len.group : c.len.ko[fromEnd];
+      return { key: st.key === 'group' ? 'group' : 'f' + fromEnd, round: st.key, fromEnd: fromEnd, label: st.label, short: st.short,
+        follows: !ov, legs: ov ? ov.legs : c.len.def.legs, mode: ov ? ov.mode : c.len.def.mode, R: R };
+    });
+  }
 
   function renderList(el, params) {
     el.innerHTML = '';
@@ -402,7 +616,7 @@
         return U.toTime(b.createdAt) - U.toTime(a.createdAt);
       });
       var html = '';
-      if (createState) { html += createForm(); root.innerHTML = html; return; }
+      if (createState) { html += createForm(); root.innerHTML = html; mountLengths(createState); return; }
       html += '<button class="b-btn primary b-wide" data-act="new">＋ New tournament</button>';
       if (!ts.length) {
         html += U.empty('🏆', 'No tournaments yet', 'Create a knockout cup, a round-robin league or a group stage with knockout finals.');
@@ -412,7 +626,7 @@
           var pc = p.total ? Math.round(p.done / p.total * 100) : 0;
           return '<button type="button" class="b-tcard' + (t.status === 'complete' ? ' done' : '') + '" data-open="' + U.esc(t.id) + '">' +
             '<div class="b-tcard-top"><span class="b-tcard-name">' + U.esc(t.name) + '</span><span class="b-badge ' + (t.status === 'complete' ? 'done' : 'live') + '">' + (t.status === 'complete' ? 'Complete' : 'Active') + '</span></div>' +
-            '<div class="b-tcard-meta">' + U.esc(FORMATS[t.format] || t.format) + ' · ' + t.playerIds.length + ' players · ' + U.esc(settingsText(t.settings)) + '</div>' +
+            '<div class="b-tcard-meta">' + U.esc(FORMATS[t.format] || t.format) + ' · ' + t.playerIds.length + ' players · ' + U.esc(tSettingsText(t)) + '</div>' +
             (t.winnerId ? '<div class="b-tcard-champ">🏆 ' + U.dot(t.winnerId) + U.esc(U.pname(t.winnerId)) + '</div>' :
               '<div class="b-prog"><div style="width:' + pc + '%"></div></div><div class="b-tcard-meta">' + p.done + ' / ' + p.total + ' matches played</div>') +
             '</button>';
@@ -430,7 +644,7 @@
         '<div class="b-hint">' + formatHint(c.format, c.playerIds.length) + '</div>' +
         (c.format !== 'roundrobin' ? '<div class="b-field"><span>Draw</span>' + U.chips('draw', [['random', 'Random'], ['seeded', 'Seeded (by rating)']], c.draw) + '</div>' : '') +
         '<div class="b-field"><span>Start score</span>' + U.chips('startScore', [[301, '301'], [501, '501'], [701, '701']], st.startScore) + '</div>' +
-        '<div class="b-field"><span>Legs per match</span>' + U.chips('legs', [[1, '1 leg'], [3, 'Best of 3'], [5, 'Best of 5']], st.legs) + '</div>' +
+        lengthFieldHtml(c) +
         '<div class="b-field"><span>Rules</span><div class="b-chips">' +
         '<button type="button" class="b-chip' + (st.doubleOut ? ' on' : '') + '" data-toggle="doubleOut">Double out</button>' +
         '<button type="button" class="b-chip' + (st.doubleIn ? ' on' : '') + '" data-toggle="doubleIn">Double in</button></div></div>' +
@@ -448,6 +662,39 @@
       return html;
     }
 
+    function lengthFieldHtml(c) {
+      var stg = createStages(c), R = stg.length ? stg[0].R : 0, hasGroup = c.format !== 'knockout';
+      var html = '<div class="b-field b-lenfield"><span>Match length</span>';
+      if (R > 0) {
+        html += '<div class="b-chips b-presets">' + PRESETS.map(function (p) {
+          var pv = presetValues(p[0], c.len.def.legs, R, hasGroup);
+          var on = stg.every(function (s) {
+            var want = s.key === 'group' ? pv.group : pv.ko[s.fromEnd];
+            return want == null ? (s.follows || (s.legs === c.len.def.legs && s.mode === c.len.def.mode)) : (s.legs === want && s.mode === 'bo');
+          });
+          return '<button type="button" class="b-chip' + (on ? ' on' : '') + '" data-preset="' + p[0] + '">' + U.esc(p[0] === 'build' ? buildLabel(c.len.def.legs, R) : p[1]) + '</button>';
+        }).join('') + '</div>';
+      }
+      return html + '<div id="b-len-slot"></div></div>';
+    }
+    function mountLengths(c) {
+      var slot = root.querySelector('#b-len-slot');
+      if (!slot) return;
+      var stg = createStages(c);
+      var rows = [{ key: 'def', label: stg.length > 1 ? 'Default (all rounds)' : (stg.length ? stg[0].label : 'Every match'), legs: c.len.def.legs, mode: c.len.def.mode, cls: 'def' }];
+      if (stg.length > 1) stg.forEach(function (s) {
+        rows.push({ key: s.key, label: s.label, legs: s.legs, mode: s.mode,
+          tag: s.follows ? '<span class="b-muted b-small">default</span>' : '<button type="button" class="b-link b-reset" data-reset="' + s.key + '">Use default</button>' });
+      });
+      var ed = lengthEditor(rows, function (key, l, md) {
+        if (key === 'def') { c.len.def = { legs: l, mode: md }; c.settings.legs = l; c.settings.legsMode = md; }
+        else if (key === 'group') c.len.group = { legs: l, mode: md };
+        else c.len.ko[+key.slice(1)] = { legs: l, mode: md };
+        draw();
+      });
+      slot.appendChild(ed.el);
+    }
+
     function formatHint(f, n) {
       if (f === 'knockout') {
         if (n < 2) return 'Single elimination. Byes are given when the field is not a power of 2.';
@@ -460,19 +707,28 @@
       return g + ' group' + (g > 1 ? 's' : '') + ' of ' + Math.floor(n / g) + (n % g ? '–' + Math.ceil(n / g) : '') + ', top 2 advance to a ' + (2 * g) + '-player knockout.';
     }
 
-    U.on(root, 'click', '[data-act],[data-open],[data-chip],[data-toggle],[data-pick]', function (e, t) {
+    U.on(root, 'click', '[data-act],[data-open],[data-chip],[data-toggle],[data-pick],[data-preset],[data-reset]', function (e, t) {
       var act = t.getAttribute('data-act');
       if (t.hasAttribute('data-open')) { U.go('tournament', { id: t.getAttribute('data-open') }); return; }
-      if (act === 'new') {
-        var n = allT().length + 1;
-        createState = { name: 'Cup #' + n, format: 'knockout', draw: 'random', playerIds: U.players().map(function (p) { return p.id; }).slice(0, MAX_P),
-          settings: { startScore: 501, doubleOut: true, doubleIn: false, legs: 3 } };
-        draw(); return;
-      }
+      if (act === 'new') { createState = newCreateState(); draw(); return; }
       if (act === 'players') { U.go('players'); return; }
       if (!createState) return;
       var nm = root.querySelector('#b-t-name'); if (nm) createState.name = nm.value;
       if (act === 'cancel') { createState = null; draw(); return; }
+      if (t.hasAttribute('data-preset')) {
+        var cs = createState, stg = createStages(cs), R = stg.length ? stg[0].R : 0;
+        var pv = presetValues(t.getAttribute('data-preset'), cs.len.def.legs, R, cs.format !== 'knockout');
+        cs.len.group = pv.group != null ? { legs: pv.group, mode: 'bo' } : null;
+        cs.len.ko = {};
+        Object.keys(pv.ko).forEach(function (f) { if (pv.ko[f] !== cs.len.def.legs || cs.len.def.mode !== 'bo') cs.len.ko[f] = { legs: pv.ko[f], mode: 'bo' }; });
+        if (cs.len.group && cs.len.group.legs === cs.len.def.legs && cs.len.def.mode === 'bo') cs.len.group = null;
+        draw(); return;
+      }
+      if (t.hasAttribute('data-reset')) {
+        var rk = t.getAttribute('data-reset');
+        if (rk === 'group') createState.len.group = null; else delete createState.len.ko[+rk.slice(1)];
+        draw(); return;
+      }
       if (act === 'all') { createState.playerIds = U.players().map(function (p) { return p.id; }).slice(0, MAX_P); draw(); return; }
       if (act === 'none') { createState.playerIds = []; draw(); return; }
       if (t.hasAttribute('data-pick')) {
@@ -485,23 +741,27 @@
       if (t.hasAttribute('data-toggle')) { var k = t.getAttribute('data-toggle'); createState.settings[k] = !createState.settings[k]; draw(); return; }
       if (t.hasAttribute('data-chip')) {
         var key = t.getAttribute('data-chip'), val = t.getAttribute('data-val');
-        if (key === 'startScore' || key === 'legs') createState.settings[key] = +val; else createState[key] = val;
+        if (key === 'startScore') createState.settings[key] = +val; else createState[key] = val;
         draw(); return;
       }
       if (act === 'create') {
         var c = createState;
         if (c.playerIds.length < MIN_P || c.playerIds.length > MAX_P) { U.toast('Pick ' + MIN_P + '–' + MAX_P + ' players'); return; }
         var name = (c.name || '').trim() || 'Tournament';
-        var tt = createTournament({ name: name, format: c.format, draw: c.format === 'roundrobin' ? 'random' : c.draw, playerIds: c.playerIds, settings: c.settings });
+        var rl = { ko: {}, mode: { ko: {} } };
+        createStages(c).forEach(function (s) {
+          if (s.key === 'group') { rl.group = s.legs; rl.mode.group = s.mode; }
+          else { rl.ko[s.round] = s.legs; rl.mode.ko[s.round] = s.mode; }
+        });
+        c.settings.legs = c.len.def.legs; c.settings.legsMode = c.len.def.mode;
+        var tt = createTournament({ name: name, format: c.format, draw: c.format === 'roundrobin' ? 'random' : c.draw, playerIds: c.playerIds,
+          settings: JSON.parse(JSON.stringify(c.settings)), roundLegs: rl });
         createState = null;
         U.go('tournament', { id: tt.id });
       }
     });
     U.on(root, 'input', '#b-t-name', function (e, t) { if (createState) createState.name = t.value; });
-    if (params && params.create && !createState) {
-      createState = { name: 'Cup #' + (allT().length + 1), format: 'knockout', draw: 'random', playerIds: U.players().map(function (p) { return p.id; }).slice(0, MAX_P),
-        settings: { startScore: 501, doubleOut: true, doubleIn: false, legs: 3 } };
-    }
+    if (params && params.create && !createState) createState = newCreateState();
     draw();
   }
 
@@ -515,13 +775,15 @@
   function matchCard(t, m, opts) {
     opts = opts || {};
     var ready = isReady(m) && t.status !== 'complete';
-    var inprog = ready && U.games(function (g) { return g.tournamentId === t.id && g.matchId === m.id && !g.finishedAt; }).length > 0;
+    var inprog = ready && !!liveGame(t, m);
+    var len = m.bye ? '' : '<span class="b-len" title="' + U.esc(matchLenText(t, m, false)) + '">' + U.esc(matchLenText(t, m, true)) + '</span>';
     var html = '<div class="b-match' + (ready ? ' ready' : '') + (m.winnerId ? ' done' : '') + (m.bye ? ' bye' : '') + '" data-mid="' + U.esc(m.id) + '">';
-    if (opts.label) html += '<div class="b-match-lbl">' + U.esc(opts.label) + '</div>';
+    if (opts.label) html += '<div class="b-match-lbl"><span>' + U.esc(opts.label) + '</span>' + len + '</div>';
+    else if (len) html += '<div class="b-match-lbl b-match-lbl-len">' + len + '</div>';
     html += pLine(t, m, m.p1, m.legs1, m.winnerId && m.winnerId === m.p1) + pLine(t, m, m.p2, m.legs2, m.winnerId && m.winnerId === m.p2);
     if (ready) {
       html += '<div class="b-match-act">' + (inprog ? '<span class="b-badge live">' + (opts.compact ? 'Live' : 'In progress') + '</span>' : '') +
-        '<button type="button" class="b-btn sm primary" data-play="' + U.esc(m.id) + '">▶ Play</button>' +
+        '<button type="button" class="b-btn sm primary" data-play="' + U.esc(m.id) + '">' + (inprog ? '▶ Resume' : '▶ Play') + '</button>' +
         (opts.compact ? '<button type="button" class="b-link" data-manual="' + U.esc(m.id) + '">Result</button></div>'
           : '<button type="button" class="b-btn sm" data-manual="' + U.esc(m.id) + '">Enter result</button></div>');
     } else if (m.winnerId && !m.bye) {
@@ -576,7 +838,10 @@
         return;
       }
       t = reconcile(t);
-      var html = '<div class="b-thead"><div><h2 class="b-h2">' + U.esc(t.name) + '</h2><div class="b-muted b-small">' + U.esc(FORMATS[t.format] || t.format) + ' · ' + t.playerIds.length + ' players · ' + U.esc(settingsText(t.settings)) + '</div></div></div>';
+      var editable = t.status !== 'complete' && stagesOf(t.format, koRoundCount(t)).some(function (s) { return !stageStarted(t, s.key); });
+      var html = '<div class="b-thead"><div><h2 class="b-h2">' + U.esc(t.name) + '</h2><div class="b-muted b-small">' + U.esc(FORMATS[t.format] || t.format) + ' · ' + t.playerIds.length + ' players · ' + U.esc(rulesText(t.settings)) + '</div></div>' +
+        '<div class="b-lenbar"><div class="b-lenbar-txt"><span class="b-muted">Match length</span><b>' + U.esc(lengthsSummary(t)) + '</b></div>' +
+        (editable ? '<button type="button" class="b-btn sm" data-act="lengths">Edit match lengths</button>' : '') + '</div></div>';
       if (t.winnerId) {
         html += '<div class="b-champ"><div class="b-champ-trophy">🏆</div><div class="b-champ-lbl">Champion</div><div class="b-champ-name" style="color:' + U.esc(U.pcolor(t.winnerId)) + '">' + U.esc(U.pname(t.winnerId)) + '</div>' +
           '<div class="b-champ-sub">' + U.esc(t.name) + (t.completedAt ? ' · ' + U.esc(U.date(t.completedAt)) : '') + '</div><div class="b-confetti" aria-hidden="true">' + confetti() + '</div></div>';
@@ -584,7 +849,7 @@
         var next = t.matches.filter(isReady).sort(function (a, b) { return order(a) - order(b); })[0];
         var p = progress(t);
         html += '<div class="b-prog lg"><div style="width:' + (p.total ? p.done / p.total * 100 : 0) + '%"></div></div><div class="b-muted b-small b-center">' + p.done + ' of ' + p.total + ' matches played</div>';
-        if (next) html += '<section class="b-card b-next"><h3 class="b-h3">Next match · ' + U.esc(matchLabel(t, next)) + '</h3>' + matchCard(t, next) + '</section>';
+        if (next) html += '<section class="b-card b-next"><h3 class="b-h3">Next match · ' + U.esc(matchLabel(t, next)) + ' <small class="b-muted">' + U.esc(matchLenText(t, next, false)) + '</small></h3>' + matchCard(t, next) + '</section>';
       }
 
       // tabs for groups_ko
@@ -632,10 +897,10 @@
     function order(m) { return (m.stage === 'ko' ? 1000 : 0) + m.round * 50 + (m.index || 0) + (m.group || 0) * 0.1; }
 
     function manual(t, m) {
-      var need = legsToWin(t.settings);
+      var bo = legsFor(t, m), need = legsToWin({ legs: bo });
       var box = document.createElement('div');
       box.className = 'b-manual';
-      box.innerHTML = '<p class="b-muted b-small">First to ' + need + ' leg' + (need > 1 ? 's' : '') + '. Enter legs won by each player.</p>' +
+      box.innerHTML = '<p class="b-muted b-small">' + U.esc(matchLenText(t, m, false)) + (bo > 1 ? ' · first to ' + need + ' legs' : '') + '. Enter legs won by each player.</p>' +
         [m.p1, m.p2].map(function (pid, i) {
           var v = m.winnerId ? (i ? m.legs2 : m.legs1) : '';
           return '<label class="b-mrow">' + U.dot(pid) + '<span>' + U.esc(U.pname(pid)) + '</span><input type="number" inputmode="numeric" min="0" max="' + need + '" class="b-input b-legs" data-i="' + i + '" value="' + (v == null ? '' : v) + '"></label>';
@@ -646,6 +911,7 @@
         var a = parseInt(ins[0].value, 10), b = parseInt(ins[1].value, 10);
         if (isNaN(a)) a = 0; if (isNaN(b)) b = 0;
         if (a === b) { U.toast('A match cannot end level'); return false; }
+        if (a < 0 || b < 0) { U.toast('Legs cannot be negative'); return false; }
         if (Math.max(a, b) !== need) { U.toast('Winner must have exactly ' + need + ' leg' + (need > 1 ? 's' : '')); return false; }
         var tt = getT(t.id), mm = findMatch(tt, m.id);
         var w = a > b ? mm.p1 : mm.p2;
@@ -693,6 +959,7 @@
         });
         return;
       }
+      if (act === 'lengths') { editLengths(t, draw); return; }
       if (el2.hasAttribute('data-game')) { U.go('game-detail', { id: el2.getAttribute('data-game') }); return; }
       var m = findMatch(t, el2.getAttribute('data-play') || el2.getAttribute('data-manual'));
       if (!m) return;
@@ -712,7 +979,8 @@
 
   SD.tournament = {
     create: createTournament, resolve: resolve, table: table, recordGame: recordGame, reconcile: reconcile,
-    roundName: koRoundName, seedOrder: seedOrder, chooseGroups: chooseGroups, rrSchedule: rrSchedule, isReady: isReady,
+    roundName: koRoundName, seedOrder: seedOrder, legsFor: legsFor, modeFor: modeFor, matchSettings: matchSettings,
+    lengthsSummary: lengthsSummary, stageStarted: stageStarted, chooseGroups: chooseGroups, rrSchedule: rrSchedule, isReady: isReady,
     setManualResult: function (tid, mid, legs1, legs2) {
       var t = getT(tid); if (!t) return null;
       var m = findMatch(t, mid); if (!m || !m.p1 || !m.p2 || legs1 === legs2) return null;

@@ -284,6 +284,60 @@
   }
   W.seg = seg; W.toggle = toggle;
 
+  /* ---------- match length: "Best of N" (odd 1–21) or "First to K" (1–11); stored as legs = best-of N ---------- */
+  var LEGS_MAX = 21;
+  function normLegs(n) {
+    n = Math.round(+n || 1);
+    if (n < 1) n = 1;
+    if (n % 2 === 0) n += 1;
+    return Math.min(LEGS_MAX, n);
+  }
+  W.normLegs = normLegs;
+  /** Text for a match length. short: 'Bo7' / 'FT4' / '1 leg'; long: 'Best of 7' / 'First to 4' / '1 leg'. */
+  W.legsText = function (legs, mode, short) {
+    legs = normLegs(legs);
+    var k = (legs + 1) / 2;
+    if (legs === 1) return '1 leg';
+    if (mode === 'ft') return short ? 'FT' + k : 'First to ' + k;
+    return short ? 'Bo' + legs : 'Best of ' + legs;
+  };
+  /** Mode toggle + −/+ stepper. opts {legs, mode:'bo'|'ft', disabled, onChange(legs, mode)} → {el, set(legs, mode), get()} */
+  W.legsControl = function (opts) {
+    opts = opts || {};
+    var legs = normLegs(opts.legs), mode = opts.mode === 'ft' ? 'ft' : 'bo';
+    var el = h('div', { class: 'legs-ctl' + (opts.disabled ? ' disabled' : '') });
+    var modeRow = h('div', { class: 'segmented lc-mode', role: 'radiogroup' });
+    var bBo = h('button', { type: 'button', class: 'seg', role: 'radio' }, 'Best of');
+    var bFt = h('button', { type: 'button', class: 'seg', role: 'radio' }, 'First to');
+    modeRow.appendChild(bBo); modeRow.appendChild(bFt);
+    var minus = h('button', { type: 'button', class: 'lc-btn', 'aria-label': 'Fewer legs' }, '−');
+    var plus = h('button', { type: 'button', class: 'lc-btn', 'aria-label': 'More legs' }, '+');
+    var num = h('b', { class: 'lc-num' }), sub = h('small', { class: 'lc-sub' });
+    var step = h('div', { class: 'lc-step' }, minus, h('div', { class: 'lc-val', 'aria-live': 'polite' }, num, sub), plus);
+    el.appendChild(modeRow); el.appendChild(step);
+    function paint() {
+      var k = (legs + 1) / 2;
+      bBo.classList.toggle('on', mode === 'bo'); bFt.classList.toggle('on', mode === 'ft');
+      bBo.setAttribute('aria-checked', String(mode === 'bo')); bFt.setAttribute('aria-checked', String(mode === 'ft'));
+      num.textContent = String(mode === 'ft' ? k : legs);
+      sub.textContent = mode === 'ft' ? (k === 1 ? '1 leg' : 'best of ' + legs) : (legs === 1 ? '1 leg' : 'first to ' + k);
+      minus.disabled = !!opts.disabled || legs <= 1;
+      plus.disabled = !!opts.disabled || legs >= LEGS_MAX;
+      bBo.disabled = bFt.disabled = !!opts.disabled;
+    }
+    function change() { paint(); if (opts.onChange) opts.onChange(legs, mode); }
+    bBo.addEventListener('click', function () { if (mode !== 'bo') { mode = 'bo'; change(); } });
+    bFt.addEventListener('click', function () { if (mode !== 'ft') { mode = 'ft'; change(); } });
+    minus.addEventListener('click', function () { if (legs > 1) { legs -= 2; change(); } });
+    plus.addEventListener('click', function () { if (legs < LEGS_MAX) { legs += 2; change(); } });
+    paint();
+    return {
+      el: el,
+      set: function (l, m) { legs = normLegs(l); mode = m === 'ft' ? 'ft' : 'bo'; paint(); },
+      get: function () { return { legs: legs, mode: mode }; }
+    };
+  };
+
   W.playerSelector = function (selected, max, onChange) {
     var wrap = h('div', { class: 'field' });
     function draw() {
@@ -322,7 +376,9 @@
       var card = h('div', { class: 'card' });
       card.appendChild(W.playerSelector(selected, 4, function () {}));
       card.appendChild(seg('Start score', [{ label: '301', value: 301 }, { label: '501', value: 501 }, { label: '701', value: 701 }], cfg.startScore, function (v) { cfg.startScore = v; }));
-      card.appendChild(seg('Legs (best of)', [1, 3, 5, 7].map(function (n) { return { label: String(n), value: n }; }), cfg.legs, function (v) { cfg.legs = v; }));
+      cfg.legs = normLegs(cfg.legs); if (cfg.legsMode !== 'ft') cfg.legsMode = 'bo';
+      card.appendChild(h('div', { class: 'field' }, h('div', { class: 'field-label' }, 'Match length'),
+        W.legsControl({ legs: cfg.legs, mode: cfg.legsMode, onChange: function (l, m) { cfg.legs = l; cfg.legsMode = m; } }).el));
       card.appendChild(toggle('Double out', 'Finish on a double or bull', cfg.doubleOut, function (v) { cfg.doubleOut = v; }));
       card.appendChild(toggle('Double in', 'Scoring starts with a double', cfg.doubleIn, function (v) { cfg.doubleIn = v; }));
       el.appendChild(card);
@@ -360,7 +416,7 @@
     var confirmDelay = SD.store.settings().confirmDelay || 1600;
     var finished = false;
 
-    ui.setTitle(S.startScore + (S.doubleOut ? ' · Double out' : ' · Single out') + (S.legs > 1 ? ' · Bo' + S.legs : ''));
+    ui.setTitle(S.startScore + (S.doubleOut ? ' · Double out' : ' · Single out') + (S.legs > 1 ? ' · ' + W.legsText(S.legs, S.legsMode, true) : ''));
     el.classList.add('game-page');
 
     var scoreboard = h('div', { class: 'scoreboard n' + players.length });
@@ -535,7 +591,10 @@
         var pts = s.points + (active ? ev.score : 0);
         var avg = dartsThrown ? (pts / dartsThrown * 3) : 0;
         var legs = '';
-        if (S.legs > 1) {
+        if (S.legs > 1 && st.legsToWin > (players.length > 2 ? 3 : 5)) {
+          // long matches: a compact counter instead of a row of dots
+          legs = '<div class="legs legs-num" title="Legs won (first to ' + st.legsToWin + ')"><b>' + s.legsWon + '</b>/' + st.legsToWin + '</div>';
+        } else if (S.legs > 1) {
           legs = '<div class="legs">';
           for (var i = 0; i < st.legsToWin; i++) legs += '<i class="' + (i < s.legsWon ? 'on' : '') + '"></i>';
           legs += '</div>';
