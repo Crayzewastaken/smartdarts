@@ -576,10 +576,17 @@ def main():
             p = os.path.join(root, f)
             rel = os.path.relpath(p, www).replace(os.sep, '/')
             data = open(p, 'rb').read()
-            if rel == 'js/version.js':
-                repo = os.environ.get('GITHUB_REPOSITORY', '')
-                data = ('window.SD_VERSION = { code: %d, name: "%s", repo: "%s" };\n' % (vcode, vname, repo)).encode()
             files.append(('assets/www/' + rel, data, False))
+    # version.js: version, repo, native shell version and git blob hashes of every bundled file (for OTA diffs)
+    import json
+    shas = {}
+    for name, data, _ in files:
+        if name.startswith('assets/www/'):
+            shas[name[len('assets/www/'):]] = hashlib.sha1(b'blob %d\0' % len(data) + data).hexdigest()
+    native = int(open(os.path.join(here, 'NATIVE_VERSION')).read().strip())
+    ver = {'code': vcode, 'name': vname, 'repo': os.environ.get('GITHUB_REPOSITORY', ''), 'native': native, 'files': shas}
+    vjs = ('window.SD_VERSION = ' + json.dumps(ver, sort_keys=True) + ';\n').encode()
+    files = [f for f in files if f[0] != 'assets/www/js/version.js'] + [('assets/www/js/version.js', vjs, False)]
     apk = v2_sign(build_zip(files), os.environ.get('SIGNING_KEY_FILE', os.path.join(here, 'signing-key.pem')))
     open(out, 'wb').write(apk)
     print(f'wrote {out} ({len(apk)} bytes, {len(files)} entries)')

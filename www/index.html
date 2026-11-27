@@ -7,23 +7,97 @@
 <meta name="color-scheme" content="dark">
 <meta name="format-detection" content="telephone=no">
 <title>SmartDarts</title>
-<link rel="stylesheet" href="css/app.css">
-<link rel="stylesheet" href="css/features.css">
+<style>html,body{background:#0B0D14;margin:0}</style>
 </head>
 <body>
 <div id="app" class="sd-app"><div class="boot">SmartDarts</div></div>
 <script src="js/version.js"></script>
-<script src="js/store.js"></script>
-<script src="js/board.js"></script>
-<script src="js/ui.js"></script>
-<script src="js/x01.js"></script>
-<script src="js/atw.js"></script>
-<script src="js/players.js"></script>
-<script src="js/stats.js"></script>
-<script src="js/leaderboard.js"></script>
-<script src="js/tournament.js"></script>
-<script src="js/tips.js"></script>
-<script src="js/updater.js"></script>
-<script src="js/app.js"></script>
+<script>
+/* SmartDarts loader.
+ * Loads the app files in SD_FILES order. If an over-the-air (OTA) update has been downloaded by js/updater.js,
+ * changed files come from on-device storage instead of the files bundled in the APK, so updates never need a
+ * new APK unless the native shell changes. A failed OTA boot is rolled back automatically.
+ * OTA updates read the SD_FILES list from the new index.html, so keep it a plain JSON array on one line. */
+var SD_FILES = ["css/app.css", "css/features.css", "js/store.js", "js/board.js", "js/ui.js", "js/bots.js", "js/x01.js", "js/atw.js", "js/bobs27.js", "js/players.js", "js/stats.js", "js/leaderboard.js", "js/tournament.js", "js/tips.js", "js/updater.js", "js/app.js"];
+(function () {
+  var V = window.SD_VERSION || { code: 0, files: {} };
+  var LS = window.localStorage, meta = null, ota = false;
+  window.SD_BUNDLED = { code: V.code, name: V.name, native: V.native || 0, files: V.files || {} };
+  try { meta = JSON.parse(LS.getItem('sd.ota.meta') || 'null'); } catch (e) {}
+  try {
+    var prev = JSON.parse(LS.getItem('sd.ota.prev') || 'null');
+    if (meta && LS.getItem('sd.ota.boot') === String(meta.code)) {   // last start of this update never finished
+      LS.setItem('sd.ota.bad', String(meta.code)); LS.removeItem('sd.ota.boot');
+      if (prev && prev.code > V.code) { LS.setItem('sd.ota.meta', JSON.stringify(prev)); meta = prev; } else meta = null;
+    }
+    if (meta && meta.code > V.code && (meta.native || 0) <= (V.native || 0) && LS.getItem('sd.ota.bad') !== String(meta.code)) {
+      ota = true;
+    }
+  } catch (e) {}
+
+  function idbGet(keys) {
+    return new Promise(function (res, rej) {
+      var rq = indexedDB.open('smartdarts-ota', 1);
+      rq.onupgradeneeded = function () { rq.result.createObjectStore('blobs'); };
+      rq.onerror = function () { rej(rq.error); };
+      rq.onsuccess = function () {
+        var db = rq.result, out = {}, tx = db.transaction('blobs', 'readonly'), st = tx.objectStore('blobs');
+        keys.forEach(function (k) { var g = st.get(k); g.onsuccess = function () { out[k] = g.result; }; });
+        tx.oncomplete = function () { db.close(); res(out); };
+        tx.onerror = function () { rej(tx.error); };
+      };
+    });
+  }
+  function addSrc(path) {
+    return new Promise(function (res) {
+      var css = /\.css$/.test(path), el = document.createElement(css ? 'link' : 'script');
+      if (css) { el.rel = 'stylesheet'; el.href = path; } else { el.src = path; el.async = false; }
+      el.onload = el.onerror = function () { res(); };  // a missing optional file must not stop the app
+      (css ? document.head : document.body).appendChild(el);
+    });
+  }
+  function addText(path, text) {
+    var css = /\.css$/.test(path), el = document.createElement(css ? 'style' : 'script');
+    el.textContent = text + (css ? '' : '\n//# sourceURL=ota/' + path);
+    (css ? document.head : document.body).appendChild(el);
+  }
+  function loadBundled() {
+    return SD_FILES.reduce(function (p, f) { return p.then(function () { return addSrc(f); }); }, Promise.resolve());
+  }
+  if (!ota) { loadBundled(); return; }
+
+  // OTA boot: files whose content equals the bundled copy load from the APK, the rest from IndexedDB.
+  var order = meta.order || SD_FILES, bundled = V.files || {}, want = [];
+  order.forEach(function (f) { var s = meta.files[f]; if (s && s !== bundled[f]) want.push(s); });
+  try { LS.setItem('sd.ota.boot', String(meta.code)); } catch (e) {}
+  window.SD_VERSION = { code: meta.code, name: meta.name, repo: V.repo, native: V.native || 0, files: meta.files, ota: true };
+  var failed = false;
+  window.addEventListener('error', function () { failed = true; });
+  idbGet(want).then(function (blobs) {
+    var p = Promise.resolve();
+    order.forEach(function (f) {
+      var s = meta.files[f];
+      if (!s) return;
+      p = p.then(function () {
+        if (s === bundled[f]) return addSrc(f);
+        if (typeof blobs[s] !== 'string') throw new Error('missing ' + f);
+        addText(f, blobs[s]);
+      });
+    });
+    return p;
+  }).then(function () {
+    setTimeout(function () {   // healthy if the app rendered and nothing threw while starting
+      if (!failed && !document.querySelector('#app > .boot')) { try { LS.removeItem('sd.ota.boot'); } catch (e) {} }
+    }, 4000);
+  }).catch(function () {
+    try {
+      LS.setItem('sd.ota.bad', String(meta.code)); LS.removeItem('sd.ota.boot');
+      var pv = JSON.parse(LS.getItem('sd.ota.prev') || 'null');
+      if (pv && pv.code !== meta.code) LS.setItem('sd.ota.meta', JSON.stringify(pv)); else LS.removeItem('sd.ota.meta');
+    } catch (e) {}
+    location.reload();
+  });
+})();
+</script>
 </body>
 </html>
