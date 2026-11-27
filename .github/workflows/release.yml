@@ -1,0 +1,39 @@
+name: Build & release APK
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**', 'tests/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: release
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install cryptography pillow
+      - name: Work out version
+        # Tag v1.N  <->  Android versionCode N+1 (the app's updater relies on this)
+        run: |
+          N=$((GITHUB_RUN_NUMBER + 1))
+          echo "VNAME=1.$N" >> "$GITHUB_ENV"
+          echo "VCODE=$((N + 1))" >> "$GITHUB_ENV"
+      - name: Build signed APK
+        env:
+          SIGNING_KEY_PEM: ${{ secrets.SIGNING_KEY_PEM }}
+        run: python android/build_apk.py www SmartDarts.apk "$VCODE" "$VNAME"
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTES="$(git log -1 --pretty=%B)"
+          gh release create "v$VNAME" SmartDarts.apk --title "SmartDarts $VNAME" --notes "$NOTES
+          versionCode: $VCODE"

@@ -1,0 +1,1 @@
+package android.content; public class Intent { public Intent(String a){} public Intent putExtra(String k,String v){return this;} public Intent setType(String t){return this;} public static Intent createChooser(Intent t, CharSequence title){return t;} }

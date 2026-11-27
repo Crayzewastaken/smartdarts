@@ -1,0 +1,2 @@
+package android.webkit; import android.content.Context;
+public class WebView extends android.view.View { public WebView(Context c){} public WebSettings getSettings(){return null;} public void loadUrl(String u){} public void addJavascriptInterface(Object o,String n){} public void evaluateJavascript(String s, ValueCallback<String> cb){} public void setWebViewClient(WebViewClient c){} public void onPause(){} public void onResume(){} }

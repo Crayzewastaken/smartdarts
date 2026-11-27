@@ -1,0 +1,4 @@
+*.pem
+*.apk
+__pycache__/
+android/build/
