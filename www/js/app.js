@@ -15,6 +15,7 @@
     return d.toLocaleDateString([], { day: 'numeric', month: 'short', year: d.getFullYear() === now.getFullYear() ? undefined : 'numeric' }) + ' ' + t;
   }
   function gameTitle(g) {
+    if (g.type === 'bobs27') return "Bob's 27";
     if (g.type === 'x01') return g.settings.startScore + (g.settings.legs > 1 ? ' · Bo' + g.settings.legs : '') + (g.settings.doubleOut ? '' : ' · SO') + (g.settings.doubleIn ? ' · DI' : '');
     return 'Around the World' + (g.settings.mode === 'house' ? ' · House rules' : g.settings.mode !== 'any' ? ' · ' + g.settings.mode : '');
   }
@@ -32,7 +33,7 @@
     }).join('<span class="vs">vs</span>');
     var right = g.finishedAt ? (gameScoreLine(g) || (g.playerIds.length > 1 ? '' : 'Solo')) : '<span class="badge badge-live">Live</span>';
     var row = h('button', { class: 'list-row game-row' },
-      h('div', { class: 'gr-type ' + g.type }, g.type === 'x01' ? String(g.settings.startScore) : 'ATW'),
+      h('div', { class: 'gr-type ' + g.type }, g.type === 'x01' ? String(g.settings.startScore) : g.type === 'bobs27' ? 'B27' : 'ATW'),
       h('div', { class: 'lr-main' },
         h('div', { class: 'lr-title', html: names }),
         h('div', { class: 'lr-sub muted small' }, gameTitle(g) + ' · ' + fmtDate(g.startedAt) + (g.tournamentId ? ' · Cup' : ''))),
@@ -60,6 +61,9 @@
         } else if (g.type === 'atw' && SD.atw) {
           var as = SD.atw.state(g);
           sub = g.playerIds.map(function (id) { var p = as.players[id].progress; return esc(pname(id)) + ' <b>' + (p >= as.seq.length ? '✓' : SD.atw.stageLabel(as.seq[p])) + '</b>'; }).join(' · ');
+        } else if (g.type === 'bobs27' && SD.bobs27) {
+          var bs = SD.bobs27.state(g);
+          sub = (bs.current ? SD.bobs27.label(bs.current.seg) + ' · ' : '') + g.playerIds.map(function (id) { return esc(pname(id)) + ' <b>' + bs.players[id].score + '</b>'; }).join(' · ');
         }
         var card = h('div', { class: 'resume-card' },
           h('div', { class: 'rc-main' },
@@ -86,6 +90,15 @@
       modeBtn('atw', 'Around the World', '1 → 20 → Bull',
         '<svg viewBox="0 0 48 48"><path d="M24 6a18 18 0 1 1-17 12" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/><path d="M4 12l3 7 7-3" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></svg>',
         function () { ui.go('atw-setup'); });
+      if (SD.bobs27) modeBtn('b27', "Bob's 27", 'Doubles drill · D1 → Bull',
+        '<svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="20" fill="none" stroke="currentColor" stroke-width="3"/><path d="M24 4a20 20 0 0 1 14.1 5.9l-3.5 3.5A15 15 0 0 0 24 9z" fill="currentColor"/><circle cx="24" cy="24" r="3.5" fill="currentColor"/></svg>',
+        function () { ui.go('bobs27-setup'); });
+      if (SD.career) modeBtn('career', 'Career', 'Pub Night → World Championship',
+        '<svg viewBox="0 0 24 24"><path d="M12 3l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.4 6.8 19.1l1-5.8L3.5 9.2l5.9-.9z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
+        function () { ui.go('career'); });
+      if (SD.bots) modeBtn('bots', 'Bot ladder', 'Beat 20 bots, level by level',
+        '<svg viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="12" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="9.5" cy="13" r="1.5" fill="currentColor"/><circle cx="14.5" cy="13" r="1.5" fill="currentColor"/><path d="M12 7V4M9 4h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+        function () { ui.go('bots'); });
       modeBtn('cup', 'Tournament', 'Knockout & leagues',
         '<svg viewBox="0 0 24 24"><path d="M7 4h10v5a5 5 0 0 1-10 0V4zM7 6H4v2a3 3 0 0 0 3 3M17 6h3v2a3 3 0 0 1-3 3M12 14v4M8 21h8M9 18h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
         function () { ui.go('tournaments'); });
@@ -97,7 +110,7 @@
         function () { ui.go('history'); });
       el.appendChild(modes);
 
-      var recent = SD.store.games(function (g) { return !!g.finishedAt; });
+      var recent = SD.store.games(function (g) { return !!g.finishedAt && !g.simulated; });
       var head = h('div', { class: 'section-head' }, h('h3', null, 'Recent games'));
       if (recent.length) head.appendChild(h('button', { class: 'link', onclick: function () { ui.go('history'); } }, 'See all'));
       el.appendChild(head);
@@ -117,7 +130,7 @@
     render: function (el, params) {
       var filter = params.type || 'all';
       var bar = h('div', { class: 'segmented' });
-      [['all', 'All'], ['x01', 'X01'], ['atw', 'ATW'], ['live', 'Unfinished']].forEach(function (f) {
+      [['all', 'All'], ['x01', 'X01'], ['atw', 'ATW'], ['bobs27', "Bob's 27"], ['live', 'Unfinished']].forEach(function (f) {
         var b = h('button', { class: 'seg' + (filter === f[0] ? ' on' : '') }, f[1]);
         b.addEventListener('click', function () { params.type = f[0]; ui.refresh(); });
         bar.appendChild(b);
@@ -125,6 +138,7 @@
       el.appendChild(bar);
       var games = SD.store.games(function (g) {
         if (params.playerId && g.playerIds.indexOf(params.playerId) < 0) return false;
+        if (g.simulated && !params.playerId) return false;   // simulated bot-vs-bot tournament games
         if (filter === 'live') return !g.finishedAt;
         if (filter !== 'all' && g.type !== filter) return false;
         return true;
@@ -159,7 +173,8 @@
       if (!g.finishedAt) hero.appendChild(h('button', { class: 'btn btn-primary btn-block', style: { marginTop: '10px' }, onclick: function () { SD.games.resume(g.id); } }, 'Resume game'));
       el.appendChild(hero);
 
-      if (g.type === 'x01') x01Detail(el, g); else atwDetail(el, g);
+      if (g.type === 'bobs27') { if (SD.bobs27) SD.bobs27.detail(el, g); }
+      else if (g.type === 'x01') x01Detail(el, g); else atwDetail(el, g);
       if (g.tournamentId) el.appendChild(h('button', { class: 'btn btn-ghost btn-block', style: { marginTop: '12px' }, onclick: function () { ui.go('tournament', { id: g.tournamentId }); } }, 'Open tournament'));
     }
   });
@@ -232,6 +247,7 @@
       var card = h('div', { class: 'card' });
       card.appendChild(SD.gameUI.seg('Default input', [{ label: 'Dartboard', value: 'board' }, { label: 'Keypad', value: 'keypad' }], s.inputMode, function (v) { SD.store.saveSettings({ inputMode: v }); ui.toast('Saved'); }));
       card.appendChild(SD.gameUI.seg('Turn confirmation', [{ label: 'Fast', value: 900 }, { label: 'Normal', value: 1600 }, { label: 'Slow', value: 2600 }], s.confirmDelay, function (v) { SD.store.saveSettings({ confirmDelay: v }); ui.toast('Saved'); }));
+      if (SD.bots) card.appendChild(SD.gameUI.seg('Bot speed', [{ label: 'Slow', value: 'slow' }, { label: 'Normal', value: 'normal' }, { label: 'Fast', value: 'fast' }, { label: 'Instant', value: 'instant' }], SD.bots.speedName(), function (v) { SD.store.saveSettings({ botSpeed: v }); ui.toast('Saved'); }));
       el.appendChild(card);
 
       var data = h('div', { class: 'card' });

@@ -35,7 +35,7 @@
         var v = attrs[k];
         if (v == null || v === false) return;
         if (k === 'class' || k === 'className') e.className = v;
-        else if (k === 'style' && typeof v === 'object') Object.assign(e.style, v);
+        else if (k === 'style' && typeof v === 'object') Object.keys(v).forEach(function (sk) { if (sk.slice(0, 2) === '--') e.style.setProperty(sk, v[sk]); else e.style[sk] = v[sk]; });
         else if (k === 'html') e.innerHTML = v;
         else if (k === 'text') e.textContent = v;
         else if (k === 'dataset') Object.assign(e.dataset, v);
@@ -139,11 +139,11 @@
   var PALETTE = ['#22c55e', '#3b82f6', '#ef4444', '#f59e0b', '#a855f7', '#06b6d4', '#ec4899', '#84cc16', '#f97316', '#e5e7eb'];
 
   function initials(name) {
-    var p = String(name || '?').trim().split(/\s+/);
+    var p = String(name || '?').replace(/\s*\([^)]*\)\s*$/, '').trim().split(/\s+/);
     return ((p[0] || '?').charAt(0) + (p.length > 1 ? p[p.length - 1].charAt(0) : '')).toUpperCase();
   }
   function avatar(p, size) {
-    var a = h('span', { class: 'avatar' + (size ? ' avatar-' + size : '') }, initials(p && p.name));
+    var a = h('span', { class: 'avatar' + (size ? ' avatar-' + size : '') + (p && p.isBot ? ' avatar-bot' : '') }, p && p.isBot && p.botLevel ? 'L' + p.botLevel : initials(p && p.name));
     a.style.background = (p && p.color) || '#334155';
     return a;
   }
@@ -158,24 +158,45 @@
       var nameIn = h('input', { class: 'input', placeholder: 'New player name', maxlength: 24 });
       var addBtn = h('button', { class: 'btn btn-ghost' }, 'Add');
       var hint = h('div', { class: 'muted small pick-hint' });
+      var withBots = opts.bots !== false && !!SD.bots;
+      if (!withBots) selected = selected.filter(function (id) { var p = SD.store.player(id); return !(p && p.isBot); });
+      var botBox = h('div', { class: 'pick-bots' });
+      function row(p) {
+        var idx = selected.indexOf(p.id);
+        var r = h('button', { class: 'pick-row' + (idx >= 0 ? ' on' : '') + (p.isBot ? ' bot' : '') },
+          avatar(p), h('span', { class: 'pick-name' }, p.name),
+          h('span', { class: 'pick-num' }, idx >= 0 ? String(idx + 1) : ''));
+        r.addEventListener('click', function () {
+          var i = selected.indexOf(p.id);
+          if (i >= 0) selected.splice(i, 1);
+          else if (selected.length < max) selected.push(p.id);
+          else toast('Maximum ' + max + ' players');
+          draw();
+        });
+        return r;
+      }
       function draw() {
         list.innerHTML = '';
-        var players = SD.store.players();
+        var players = SD.store.players().filter(function (p) { return !p.isBot; });
         if (!players.length) list.appendChild(h('div', { class: 'muted small', style: { padding: '8px 0' } }, 'No players yet — add one below.'));
-        players.forEach(function (p) {
-          var idx = selected.indexOf(p.id);
-          var row = h('button', { class: 'pick-row' + (idx >= 0 ? ' on' : '') },
-            avatar(p), h('span', { class: 'pick-name' }, p.name),
-            h('span', { class: 'pick-num' }, idx >= 0 ? String(idx + 1) : ''));
-          row.addEventListener('click', function () {
-            var i = selected.indexOf(p.id);
-            if (i >= 0) selected.splice(i, 1);
-            else if (selected.length < max) selected.push(p.id);
-            else toast('Maximum ' + max + ' players');
-            draw();
+        players.forEach(function (p) { list.appendChild(row(p)); });
+        botBox.innerHTML = '';
+        if (withBots) {
+          var addBot = h('button', { class: 'btn btn-ghost btn-sm pick-addbot' }, '+ Add bot');
+          addBot.addEventListener('click', function () {
+            if (selected.length >= max) { toast('Maximum ' + max + ' players'); return; }
+            SD.bots.pickLevel({ mode: opts.botMode || opts.mode || 'x01', allowAll: !!opts.botAllLevels }).then(function (lvl) {
+              if (!lvl) return;
+              var b = SD.bots.player(lvl);
+              if (selected.indexOf(b.id) < 0 && selected.length < max) selected.push(b.id);
+              draw();
+            });
           });
-          list.appendChild(row);
-        });
+          botBox.appendChild(h('div', { class: 'pick-sec' }, h('span', null, 'Bots'), addBot));
+          var bl = h('div', { class: 'pick-list' });
+          selected.forEach(function (id) { var p = SD.store.player(id); if (p && p.isBot) bl.appendChild(row(p)); });
+          if (bl.children.length) botBox.appendChild(bl);
+        }
         hint.textContent = 'Selected ' + selected.length + ' (' + (min === max ? min : min + '–' + max) + '). Tap order = throw order.';
       }
       function add() {
@@ -192,7 +213,7 @@
       draw();
       modal({
         title: opts.title || 'Choose players',
-        body: [list, h('div', { class: 'row gap' }, nameIn, addBtn), hint],
+        body: [list, h('div', { class: 'row gap' }, nameIn, addBtn), botBox, hint],
         actions: [
           { label: 'Cancel', onClick: function () { done = true; resolve(null); } },
           { label: 'Done', primary: true, onClick: function () {

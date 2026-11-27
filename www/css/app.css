@@ -115,17 +115,20 @@ textarea.input { resize: vertical; min-height: 140px; }
 .seg.on { background: var(--card2); color: var(--text); box-shadow: inset 0 0 0 1px #34405a; }
 .seg.on:first-child, .seg.on { color: var(--text); }
 /* match length control (SD.gameUI.legsControl) */
-.legs-ctl { display: flex; align-items: center; gap: 8px; }
-.legs-ctl .lc-mode { flex: 1 1 auto; min-width: 0; }
-.legs-ctl .lc-mode .seg { min-height: 44px; padding: 0 6px; font-size: 14px; white-space: nowrap; }
-.lc-step { display: flex; align-items: center; flex: 0 0 auto; background: #0f1320; border: 1px solid #232a3b; border-radius: 12px; padding: 3px; }
+/* Match length: the mode toggle and the stepper share a row when there is room (>= ~310px) and stack
+   otherwise (e.g. 360px phones inside a card), so "First to" is never truncated. */
+.legs-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.legs-ctl .lc-mode { flex: 999 1 146px; min-width: 0; }
+.legs-ctl .lc-mode .seg { min-height: 44px; padding: 0 6px; font-size: 14px; white-space: nowrap; min-width: max-content; }
+.lc-step { display: flex; align-items: center; justify-content: space-between; flex: 1 0 auto; background: #0f1320; border: 1px solid #232a3b; border-radius: 12px; padding: 3px; }
+.lc-step .lc-val { flex: 1 1 auto; }
 .lc-btn { width: 44px; height: 44px; border-radius: 9px; font-size: 24px; font-weight: 700; line-height: 1; color: var(--text); background: var(--card2); }
 .lc-btn:active:not(:disabled) { background: #283047; }
 .lc-val { width: 64px; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.05; }
 .lc-num { font-size: 21px; font-weight: 850; font-variant-numeric: tabular-nums; color: #fff; }
 .lc-sub { font-size: 10.5px; color: var(--muted); white-space: nowrap; }
 .legs-ctl.disabled { opacity: .5; }
-@media (max-width: 359px) { .lc-val { width: 54px; } .legs-ctl .lc-mode .seg { font-size: 13px; } }
+@media (max-width: 339px) { .legs-ctl .lc-mode .seg { font-size: 13.5px; } }
 .switch { width: 52px; height: 32px; border-radius: 999px; background: #2a3144; position: relative; flex: 0 0 auto; transition: background .2s; }
 .switch .knob { position: absolute; top: 3px; left: 3px; width: 26px; height: 26px; border-radius: 50%; background: #e5e7eb; transition: transform .2s; }
 .switch.on { background: var(--accent); }
@@ -238,6 +241,7 @@ textarea.input { resize: vertical; min-height: 140px; }
 .stat-table th, .stat-table td { padding: 8px 6px; text-align: right; border-bottom: 1px solid #222838; white-space: nowrap; }
 .stat-table th:first-child, .stat-table td:first-child { text-align: left; color: var(--muted); }
 .stat-table th { font-size: 13px; }
+.stat-table thead th { white-space: normal; overflow-wrap: break-word; vertical-align: bottom; }
 .turn-table th, .turn-table td { padding: 6px 5px; text-align: center; border-bottom: 1px solid #1f2535; font-size: 14px; }
 .turn-table th { font-size: 12px; color: var(--muted); font-weight: 650; }
 .turn-table td.sc { font-weight: 700; }
@@ -399,3 +403,61 @@ textarea.input { resize: vertical; min-height: 140px; }
 .dart-slot { position: relative; }
 .dart-slot[data-plus]::after { content: attr(data-plus); position: absolute; top: -8px; right: -6px; background: #22c55e; color: #05070c;
   font-size: 11px; font-weight: 800; padding: 2px 6px; border-radius: 999px; }
+
+/* ---------------- bots ---------------- */
+.pick-sec { display: flex; align-items: center; justify-content: space-between; margin: 4px 2px 8px; font-weight: 700; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.pick-sec .btn { min-height: 40px; text-transform: none; letter-spacing: 0; }
+.pick-bots .pick-list { margin-bottom: 8px; }
+.pick-row.bot .pick-name::after, .pchip.bot > span:not(.pchip-n)::after { content: 'BOT'; margin-left: 6px; font-size: 10px; font-weight: 800; padding: 1px 5px; border-radius: 6px; background: #273047; color: #9fb0d0; vertical-align: 2px; }
+.lvl-practice { margin-bottom: 10px; }
+.lvl-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.lvl-btn { min-height: 52px; border-radius: 10px; background: #0f1320; border: 1px solid #263049; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; }
+.lvl-btn b { font-size: 18px; font-weight: 850; line-height: 1.05; }
+.lvl-btn small { font-size: 10px; color: var(--muted); display: flex; align-items: center; min-height: 14px; }
+.lvl-btn.beaten { border-color: rgba(34,197,94,.55); }
+.lvl-btn.beaten small { color: var(--accent); }
+.lvl-btn.locked { opacity: .45; }
+.lvl-btn:active:not(:disabled) { background: var(--card2); }
+.lvl-info { margin-top: 10px; }
+.ladder-modes { margin-bottom: 12px; }
+.ladder-modes .seg { font-size: 13.5px; padding: 0 4px; line-height: 1.15; }
+.ladder-head { margin-bottom: 12px; }
+.lh-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.lh-big { font-size: 26px; font-weight: 850; letter-spacing: -.02em; }
+.lh-who { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; max-width: 48%; }
+.lh-who span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lh-bar { height: 6px; border-radius: 999px; background: #0f1320; margin: 12px 0 4px; overflow: hidden; }
+.lh-bar i { display: block; height: 100%; background: linear-gradient(90deg, #16a34a, #4ade80); border-radius: 999px; }
+.lh-opts .field { margin-top: 12px; margin-bottom: 0; }
+.ladder-list { display: flex; flex-direction: column; gap: 6px; }
+.ladder-row { min-height: 62px; padding: 9px 10px; }
+.ladder-row.locked .lr-title { color: #9aa3b5; }
+.ladder-row.next { border-color: var(--accent); background: linear-gradient(90deg, rgba(34,197,94,.10), var(--card) 70%); }
+.ladder-lvl { width: 38px; height: 38px; border-radius: 50%; flex: 0 0 auto; display: flex; align-items: center; justify-content: center; font-weight: 850; font-size: 15px; color: #fff; background: var(--bc); }
+.ladder-lvl.locked { background: #222838; color: #7b849a; }
+.ladder-lvl.beaten { background: var(--accent); color: #04130a; }
+.ladder-lvl svg { width: 18px; height: 18px; }
+.ladder-play { min-height: 44px; min-width: 68px; font-size: 14px; }
+.ladder-link { margin-bottom: 12px; }
+.ll-icon { width: 38px; height: 38px; border-radius: 50%; background: #1d2536; color: #93c5fd; display: flex; align-items: center; justify-content: center; flex: 0 0 auto; }
+.mode-btn.bots .mb-icon { color: #93c5fd; }
+.ladder-banner { display: flex; align-items: center; gap: 12px; padding: 12px; margin-bottom: 12px; border-radius: 12px; background: #1a2131; border: 1px solid #2c3650; }
+.ladder-banner.new { background: linear-gradient(135deg, rgba(250,204,21,.18), rgba(34,197,94,.14)); border-color: rgba(250,204,21,.55); animation: lb-pop .5s cubic-bezier(.2,1.6,.4,1); }
+.ladder-banner .lb-icon { color: #facc15; flex: 0 0 auto; }
+.lb-big { font-size: 19px; font-weight: 850; }
+.lb-small { font-size: 13px; color: #c7cede; }
+@keyframes lb-pop { from { transform: scale(.85); opacity: 0; } to { transform: none; opacity: 1; } }
+.bot-speed-btn { display: inline-flex; align-items: center; gap: 4px; padding: 0 10px; font-size: 13.5px; color: #93c5fd; }
+.game-page.bot-turn .input-area { position: relative; }
+.game-page.bot-turn .input-area::after { content: 'Bot throwing…'; position: absolute; left: 50%; top: 4px; transform: translateX(-50%); padding: 3px 10px; border-radius: 999px; background: rgba(15,19,32,.85); border: 1px solid #2c3650; color: #93c5fd; font-size: 12px; font-weight: 700; pointer-events: none; }
+.game-page.bot-turn .sd-board.disabled .sd-board-svg { opacity: 1; }
+.aim-chip.bot { background: rgba(147,197,253,.12); border-color: rgba(147,197,253,.45); color: #dbeafe; }
+.aim-chip.bot .muted, .aim-chip.bot .chev { color: #93b4dd; }
+.aim-chip.bot .chev { display: none; }
+.aim-chip:disabled { opacity: 1; }
+.pc-bot { flex: 0 0 auto; font-size: 10px; font-weight: 800; padding: 0 4px; line-height: 15px; border-radius: 5px; background: #273047; color: #9fb0d0; }
+.atw-name .pc-bot { margin-left: 5px; vertical-align: 1px; }
+.skip-btn { flex: 2 1 auto; }
+.ladder-modes .seg { min-height: 44px; }
+.switch::after { content: ''; position: absolute; inset: -6px -4px; }   /* 44px hit area */
+.avatar-bot { border-radius: 30%; letter-spacing: -.02em; }

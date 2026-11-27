@@ -74,6 +74,7 @@
       show: function (html, kind, ms, hd) {
         handlers = hd;
         txt.innerHTML = html;
+        undo.style.display = hd && hd.noUndo ? 'none' : '';
         bar.className = 'confirm-bar show ' + (kind || '');
         prog.style.transition = 'none'; prog.style.transform = 'scaleX(1)';
         void prog.offsetWidth;
@@ -173,6 +174,28 @@
     var starter = (leg - 1) % n;
     var idx = (starter + legTurns) % n;
     return { leg: leg, starterIdx: starter, currentIdx: idx, currentId: g.playerIds[idx], players: players, legsToWin: X.legsToWin(s) };
+  };
+
+  /** Apply a completed visit to the game (pure rules; shared by the game screen and SD.bots simulation).
+   *  Returns {turn, ev, legWon, gameWon}. st = X.state(g) if already computed. */
+  X.commitTurn = function (g, darts, st) {
+    var S = g.settings;
+    st = st || X.state(g);
+    var pid = st.currentId, ps = st.players[pid];
+    var ev = X.evalTurn(ps.remaining, ps.isIn, darts, S);
+    var turn = {
+      playerId: pid, leg: st.leg, set: 1, darts: darts.slice(0, ev.dartsUsed || darts.length),
+      score: ev.score, bust: ev.bust, remainingBefore: ps.remaining, checkout: ev.checkout
+    };
+    g.turns.push(turn);
+    g.pending = null;
+    var gameWon = false;
+    if (ev.checkout) {
+      g.legWinners.push(pid);
+      var won = g.legWinners.filter(function (w) { return w === pid; }).length;
+      if (won >= X.legsToWin(S)) { g.finishedAt = Date.now(); g.winnerId = pid; gameWon = true; }
+    }
+    return { turn: turn, ev: ev, legWon: !!ev.checkout, gameWon: gameWon };
   };
 
   function oneDartFinish(rem) { return rem === 50 || (rem >= 2 && rem <= 40 && rem % 2 === 0); }
@@ -338,7 +361,8 @@
     };
   };
 
-  W.playerSelector = function (selected, max, onChange) {
+  W.playerSelector = function (selected, max, onChange, opts) {
+    opts = opts || {};
     var wrap = h('div', { class: 'field' });
     function draw() {
       wrap.innerHTML = '';
@@ -346,7 +370,7 @@
       var chips = h('div', { class: 'player-chips' });
       selected.forEach(function (id, i) {
         var p = SD.store.player(id); if (!p) return;
-        var c = h('div', { class: 'pchip' }, h('span', { class: 'pchip-n' }, String(i + 1)), ui.avatar(p, 'sm'), h('span', null, p.name));
+        var c = h('div', { class: 'pchip' + (p.isBot ? ' bot' : '') }, h('span', { class: 'pchip-n' }, String(i + 1)), ui.avatar(p, 'sm'), h('span', null, p.name));
         var x = h('button', { class: 'pchip-x', 'aria-label': 'Remove' }, '×');
         x.addEventListener('click', function () { selected.splice(i, 1); onChange(selected); draw(); });
         c.appendChild(x);
@@ -354,7 +378,7 @@
       });
       var add = h('button', { class: 'btn btn-ghost btn-sm' }, selected.length ? 'Change' : '+ Add players');
       add.addEventListener('click', function () {
-        ui.pickPlayers({ min: 1, max: max, selected: selected }).then(function (ids) {
+        ui.pickPlayers({ min: 1, max: max, selected: selected, botMode: opts.botMode || 'x01' }).then(function (ids) {
           if (!ids) return;
           selected.length = 0; ids.forEach(function (i) { selected.push(i); });
           onChange(selected); draw();
@@ -415,6 +439,12 @@
     var mode = SD.store.settings().inputMode === 'keypad' ? 'keypad' : 'board';
     var confirmDelay = SD.store.settings().confirmDelay || 1600;
     var finished = false;
+    var hasBots = !!SD.bots && players.some(function (p) { return p.isBot; });
+    var allBots = hasBots && players.every(function (p) { return p.isBot; });
+    var botTimer = null, builtMode = null;
+    function isBotId(id) { return !!(hasBots && pmap[id] && pmap[id].isBot); }
+    function botTurn() { return !finished && isBotId(curPlayerId()); }
+    function effMode() { return hasBots && (allBots || botTurn()) ? 'board' : mode; }
 
     ui.setTitle(S.startScore + (S.doubleOut ? ' · Double out' : ' · Single out') + (S.legs > 1 ? ' · ' + W.legsText(S.legs, S.legsMode, true) : ''));
     el.classList.add('game-page');
@@ -430,6 +460,13 @@
     var undoBtn = h('button', { class: 'btn btn-ghost act', html: '<svg viewBox="0 0 24 24" width="18" height="18"><path d="M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Undo</span>' });
     var modeBtn = h('button', { class: 'btn btn-ghost act input-mode-btn' });
     actions.appendChild(missBtn); actions.appendChild(undoBtn); actions.appendChild(modeBtn);
+    var skipBtn = null;
+    if (allBots) {
+      skipBtn = h('button', { class: 'btn btn-primary act skip-btn' }, 'Skip to end');
+      actions.innerHTML = ''; actions.appendChild(skipBtn);
+      skipBtn.addEventListener('click', skipToEnd);
+    }
+    if (hasBots) ui.setActions(SD.bots.speedButton());
     var cbar = W.confirmBar(el);
 
     var board = null, keypad = null, unfit = null;
@@ -438,8 +475,9 @@
       if (keypad) { keypad.destroy(); keypad = null; }
       if (unfit) { unfit(); unfit = null; }
       inputArea.innerHTML = '';
-      inputArea.className = 'input-area mode-' + mode;
-      if (mode === 'board') {
+      builtMode = effMode();
+      inputArea.className = 'input-area mode-' + builtMode;
+      if (builtMode === 'board') {
         board = B.render(inputArea, { onDart: function (d) { addDart(d); }, showMarks: true });
         unfit = W.fitBoard(inputArea, board.el);
         missBtn.style.display = '';
@@ -480,12 +518,14 @@
       var st = state(), pid = st.currentId, ps = st.players[pid];
       var darts = curDarts();
       var ev = X.evalTurn(ps.remaining, ps.isIn, darts, S);
+      if (isBotId(pid)) return SD.bots.x01Aim(ev.remaining, 3 - darts.length, S, ev.isIn);
       if (aimOverride) return aimOverride;
       return X.defaultAim(ev.remaining, 3 - darts.length, S, ev.isIn, scoringAim[pid]);
     }
 
-    function addDart(d) {
+    function addDart(d, fromBot) {
       if (locked || finished) return;
+      if (!fromBot && botTurn()) return;   // no human input while a bot throws
       var st = state(), pid = st.currentId;
       if (!cur || cur.playerId !== pid) cur = { playerId: pid, darts: [] };
       if (cur.darts.length >= 3) return;
@@ -501,40 +541,67 @@
         locked = true;
         SD.store.saveGame(g);
         update();
-        var name = esc(pmap[pid].name);
-        if (ev.bust) cbar.show('<b class="bust">BUST</b> <span class="muted">' + name + ' · ' + ps.remaining + '</span>', 'bust', confirmDelay, { onCommit: commit, onUndo: undo });
-        else if (ev.checkout) cbar.show('<b class="win">Checkout ' + ev.score + '</b> <span class="muted">' + name + '</span>', 'checkout', confirmDelay, { onCommit: commit, onUndo: undo });
-        else cbar.show('<b>' + ev.score + '</b> <span class="muted">' + name + ' · ' + ev.remaining + ' left</span>', '', confirmDelay, { onCommit: commit, onUndo: undo });
+        showEnded(pid, ps, ev);
       } else {
         SD.store.saveGame(g);
         update();
       }
     }
+    function showEnded(pid, ps, ev) {
+      var name = esc(pmap[pid].name), bot = isBotId(pid);
+      var ms = bot ? SD.bots.commitDelay() : confirmDelay;
+      var hd = bot ? { onCommit: commit, noUndo: true } : { onCommit: commit, onUndo: undo };
+      if (ev.bust) cbar.show('<b class="bust">BUST</b> <span class="muted">' + name + ' · ' + ps.remaining + '</span>', 'bust', ms, hd);
+      else if (ev.checkout) cbar.show('<b class="win">Checkout ' + ev.score + '</b> <span class="muted">' + name + '</span>', 'checkout', ms, hd);
+      else cbar.show('<b>' + ev.score + '</b> <span class="muted">' + name + ' · ' + ev.remaining + ' left</span>', '', ms, hd);
+    }
+
+    /* ---- bots: throw one dart at a time with SD.bots.speed() between darts ---- */
+    function scheduleBot() {
+      if (botTimer || !botTurn() || locked) return;
+      botTimer = setTimeout(botStep, SD.bots.speed());
+    }
+    function botStep() {
+      botTimer = null;
+      if (!botTurn() || locked) return;
+      var st = state(), pid = st.currentId, ps = st.players[pid];
+      var darts = curDarts();
+      var ev = X.evalTurn(ps.remaining, ps.isIn, darts, S);
+      if (ev.ended) return;
+      var aim = SD.bots.x01Aim(ev.remaining, 3 - darts.length, S, ev.isIn);
+      addDart(SD.bots.throwAt(pmap[pid].botLevel, aim), true);
+    }
+    function stopBot() { clearTimeout(botTimer); botTimer = null; }
+    function skipToEnd() {
+      if (finished) return;
+      stopBot(); cbar.hide(); locked = true;
+      g.pending = cur && cur.darts.length ? { playerId: cur.playerId, darts: cur.darts } : null;
+      cur = null;
+      SD.bots.playOutX01(g);
+      finishGame(g.winnerId);
+    }
+    function finishGame(pid) {
+      finished = true; locked = false; cur = null; g.pending = null;
+      SD.store.saveGame(g);
+      SD.store.emit('gameFinished', g);
+      var p = pmap[pid] || { name: '?' };
+      var lad = SD.bots ? SD.bots.afterGame(g, 'x01') : [];
+      var won = g.legWinners.filter(function (w) { return w === pid; }).length;
+      ui.flash('GAME SHOT', p.name + ' wins' + (S.legs > 1 ? ' ' + won + '–' + maxOther(pid) : ''), 'gameshot');
+      if (board) board.clearMarks();
+      update();
+      setTimeout(function () { showSummary(g, players, lad); }, 1700);
+    }
 
     function commit() {
       if (!cur || finished) { locked = false; return; }
-      var st = state(), pid = cur.playerId, ps = st.players[pid];
-      var ev = X.evalTurn(ps.remaining, ps.isIn, cur.darts, S);
-      var turn = {
-        playerId: pid, leg: st.leg, set: 1, darts: cur.darts.slice(0, ev.dartsUsed || cur.darts.length),
-        score: ev.score, bust: ev.bust, remainingBefore: ps.remaining, checkout: ev.checkout
-      };
-      g.turns.push(turn);
+      var st = state(), pid = cur.playerId;
+      var res = X.commitTurn(g, cur.darts, st), ev = res.ev, turn = res.turn;
       cur = null; g.pending = null; locked = false; aimOverride = null;
       if (board) board.clearMarks();
       var p = pmap[pid];
       if (ev.checkout) {
-        g.legWinners.push(pid);
-        var won = g.legWinners.filter(function (w) { return w === pid; }).length;
-        if (won >= X.legsToWin(S)) {
-          g.finishedAt = Date.now(); g.winnerId = pid; finished = true;
-          SD.store.saveGame(g);
-          SD.store.emit('gameFinished', g);
-          ui.flash('GAME SHOT', p.name + ' wins' + (S.legs > 1 ? ' ' + won + '–' + maxOther(pid) : ''), 'gameshot');
-          update();
-          setTimeout(function () { showSummary(g, players); }, 1700);
-          return;
-        }
+        if (res.gameWon) { finishGame(pid); return; }
         SD.store.saveGame(g);
         var ns = state();
         ui.flash('GAME SHOT', 'Leg to ' + p.name + ' · ' + (pmap[ns.currentId] || {}).name + ' throws first', 'gameshot');
@@ -551,8 +618,15 @@
       return m;
     }
 
+    function lastHumanTurnIdx() {
+      for (var k = g.turns.length - 1; k >= 0; k--) if (!isBotId(g.turns[k].playerId)) return k;
+      return -1;
+    }
     function undo() {
       if (finished) return;
+      if (botTurn()) { ui.toast('Wait for the bot to finish its visit'); return; }
+      if (hasBots && !(cur && cur.darts.length) && lastHumanTurnIdx() < 0) { ui.toast('Nothing to undo'); return; }
+      stopBot();
       cbar.hide();
       locked = false;
       aimOverride = null;
@@ -560,6 +634,9 @@
         cur.darts.pop();
         if (!cur.darts.length) cur = null;
       } else if (g.turns.length) {
+        // roll back any bot visits since the last human dart
+        var hk = hasBots ? lastHumanTurnIdx() : g.turns.length - 1;
+        while (g.turns.length - 1 > hk) { var bt = g.turns.pop(); if (bt.checkout && g.legWinners.length) g.legWinners.pop(); }
         var t = g.turns.pop();
         if (t.checkout && g.legWinners.length) g.legWinners.pop();
         var ds = t.darts.slice(0, -1);
@@ -578,8 +655,11 @@
     }
 
     function update() {
+      if (effMode() !== builtMode) { buildInput(); return; }
       var st = state(), pid = st.currentId, ps = st.players[pid];
       var darts = curDarts();
+      var bt = botTurn();
+      el.classList.toggle('bot-turn', bt);
       var ev = X.evalTurn(ps.remaining, ps.isIn, darts, S);
       // scoreboard
       scoreboard.innerHTML = '';
@@ -600,8 +680,8 @@
           legs += '</div>';
         }
         var starter = g.playerIds[st.starterIdx] === p.id;
-        var card = h('div', { class: 'pcard' + (active ? ' active' : ''), style: { '--pc': p.color || '#22c55e' },
-          html: '<div class="pc-top"><span class="pc-name">' + esc(p.name) + '</span>' + (starter ? '<span class="pc-start" title="Threw first this leg">1st</span>' : '') + legs + '</div>' +
+        var card = h('div', { class: 'pcard' + (active ? ' active' : '') + (p.isBot ? ' is-bot' : ''), style: { '--pc': p.color || '#22c55e' },
+          html: '<div class="pc-top"><span class="pc-name">' + esc(p.isBot && SD.bots ? SD.bots.shortName(p) : p.name) + '</span>' + (p.isBot ? '<span class="pc-bot" title="Bot level ' + p.botLevel + '">L' + p.botLevel + '</span>' : '') + (starter ? '<span class="pc-start" title="Threw first this leg">1st</span>' : '') + legs + '</div>' +
             '<div class="pc-rem">' + rem + '</div>' +
             '<div class="pc-meta"><span>Avg <b>' + avg.toFixed(1) + '</b></span><span>Darts <b>' + (s.legDarts + (active ? darts.length : 0)) + '</b></span>' +
             (S.doubleIn && !(active ? ev.isIn : s.isIn) ? '<span class="pc-in">not in</span>' : '') + '</div>' });
@@ -616,9 +696,9 @@
       infoRow.innerHTML = '';
       var aim = currentAim();
       var dartsLeft = 3 - darts.length;
-      var chip = h('button', { class: 'aim-chip' + (aimOverride ? ' custom' : '') }, h('span', { class: 'muted' }, 'Aiming '), h('b', null, aim ? B.label(aim.seg, aim.mult) : '—'), h('span', { class: 'chev' }, '▾'));
+      var chip = h('button', { class: 'aim-chip' + (aimOverride && !bt ? ' custom' : '') + (bt ? ' bot' : ''), disabled: bt }, h('span', { class: 'muted' }, bt ? pmap[pid].name.replace(/ \(L\d+\)$/, '') + ' aims ' : 'Aiming '), h('b', null, aim ? B.label(aim.seg, aim.mult) : '—'), h('span', { class: 'chev' }, '▾'));
       chip.addEventListener('click', function () {
-        if (locked) return;
+        if (locked || botTurn()) return;
         W.aimPicker('What are you aiming at?', function (a) {
           if (!a) return;
           var co = B.checkout(ev.remaining, dartsLeft, S.doubleOut);
@@ -632,19 +712,32 @@
       if (co) infoRow.appendChild(h('div', { class: 'checkout' }, co.map(function (c) { return h('span', { class: 'co-dart' }, c); })));
       else if (ev.isIn && ev.remaining <= 170 && ev.remaining > 1 && S.doubleOut && !ev.ended) infoRow.appendChild(h('div', { class: 'checkout none muted small' }, 'No ' + dartsLeft + '-dart finish'));
       if (board) board.setTarget(aim ? aim.seg : null, aim ? aim.mult : null);
-      if (board) board.setEnabled(!locked && !finished);
-      undoBtn.disabled = finished || (!g.turns.length && !darts.length);
-      missBtn.disabled = locked || finished;
+      if (board) board.setEnabled(!locked && !finished && !bt);
+      undoBtn.disabled = finished || bt || (!g.turns.length && !darts.length) || (hasBots && !darts.length && lastHumanTurnIdx() < 0);
+      missBtn.disabled = locked || finished || bt;
+      modeBtn.disabled = hasBots && (bt || allBots);
+      if (skipBtn) skipBtn.disabled = finished;
+      if (hasBots && !finished) scheduleBot();
     }
 
     buildInput();
+    // resumed with a complete visit that was never committed (app closed during the confirm bar)
+    (function () {
+      if (!cur || !cur.darts.length || finished) return;
+      var st = state(), ps = st.players[st.currentId];
+      if (cur.playerId !== st.currentId) return;
+      var ev = X.evalTurn(ps.remaining, ps.isIn, cur.darts, S);
+      if (ev.ended) { locked = true; update(); showEnded(cur.playerId, ps, ev); }
+    })();
 
     // keep game saved if the page is hidden
     function onHide() { if (document.visibilityState === 'hidden' && !finished) { cbar.flush(); SD.store.saveGame(g); } }
     document.addEventListener('visibilitychange', onHide);
     return function () {
+      stopBot();
       document.removeEventListener('visibilitychange', onHide);
       if (cbar.isShown()) cbar.flush();
+      stopBot();
       if (board) board.destroy();
       if (unfit) unfit();
     };
@@ -653,7 +746,7 @@
   /* =====================================================================
    * End-of-game summary
    * ===================================================================== */
-  function showSummary(g, players) {
+  function showSummary(g, players, ladder) {
     if (ui.hideFlash) ui.hideFlash();
     var winner = players.filter(function (p) { return p.id === g.winnerId; })[0];
     var rows = [
@@ -677,9 +770,15 @@
     html += '</tbody></table></div>';
     var done = false;
     function fin() { if (done) return; done = true; SD.games.finish(g); }
+    var body = h('div', { html: html });
+    var banner = SD.bots && SD.bots.ladderBanner(ladder);
+    if (banner) body.insertBefore(banner, body.firstChild);
+    var acts = [{ label: g.tournamentId ? 'Back to tournament' : 'Continue', primary: true, onClick: fin }];
+    var next = SD.bots && SD.bots.nextLevelAction(ladder, g, 'x01', fin);
+    if (next) acts.unshift(next);
     ui.modal({
-      title: 'Game over', body: html, className: 'summary-modal',
-      actions: [{ label: g.tournamentId ? 'Back to tournament' : 'Continue', primary: true, onClick: fin }],
+      title: 'Game over', body: body, className: 'summary-modal',
+      actions: acts,
       onClose: fin, dismissible: false
     });
   }

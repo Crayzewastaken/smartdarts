@@ -133,7 +133,8 @@
   function collect(pid) {
     // X01 coaching only: Around the World darts are analysed target-aware in the ATW section and must not
     // pollute the T20/T19/doubles breakdowns (e.g. ATW trebles mode at T20, house-mode segment targets).
-    var games = U.games(function (g) { return g.type !== 'atw' && (g.playerIds || []).indexOf(pid) >= 0; });
+    // Bob's 27 darts are aimed at doubles (target {seg, mult:2}) and feed the doubles analysis as double attempts.
+    var games = U.games(function (g) { return (g.type === 'x01' || g.type === 'bobs27') && (g.playerIds || []).indexOf(pid) >= 0; });
     var all = []; // {d, tp, idx, game, turn, turnNo, legTurn}
     games.forEach(function (g) {
       var legTurn = {};
@@ -253,6 +254,7 @@
     A.bullFinish = { hits: bull[0], att: bull[1] };
     var dAtt = 0, dHit = 0; A.perDouble.forEach(function (p) { dAtt += p.att; dHit += p.hits; });
     A.doubles = { att: dAtt, hits: dHit, pct: dAtt ? dHit / dAtt * 100 : null };
+    A.b27Darts = all.filter(function (o) { return o.game.type === 'bobs27'; }).length;
 
     // dart 1/2/3 within the turn (positional distance on trebles; hit rate on all targeted darts incl. estimated)
     A.dartOrder = [0, 1, 2].map(function (i) {
@@ -520,14 +522,15 @@
       return;
     }
     var pid = params.playerId || U.lastPlayer;
-    if (!pid || !U.player(pid)) pid = ps[0].id;
+    // default to a person (bots can be picked explicitly to look at their numbers)
+    if (!pid || !U.player(pid) || (!params.playerId && U.player(pid).isBot)) pid = (ps.filter(function (p) { return !p.isBot; })[0] || ps[0]).id;
     U.lastPlayer = pid;
 
     if (params.mode === 'atw' || params.mode === 'x01') atwView.mode = params.mode;
     var autoMode = !atwView.mode;
 
     function toolbar() {
-      return '<div class="b-toolbar">' + U.playerSelect(pid, 'b-tips-player') + '</div>' +
+      return '<div class="b-toolbar">' + playerSelectGrouped(pid, 'b-tips-player') + '</div>' +
         '<div class="b-filters">' + U.chips('tmode', [['x01', 'X01 coaching'], ['atw', 'Around the World']], atwView.mode) +
         (atwView.mode === 'atw' ? U.chips('tperiod', [['all', 'All'], ['30', '30 days'], ['7', '7 days'], ['last', 'Last game']], atwView.period) : '') + '</div>';
     }
@@ -601,7 +604,7 @@
       });
 
       // doubles by region
-      html += '<section class="b-card"><h3 class="b-h3">Doubles by board area</h3>' + (A.doubles.att ? '<div class="b-regions">' + A.doubleRegions.map(function (r) {
+      html += '<section class="b-card"><h3 class="b-h3">Doubles by board area' + (A.b27Darts ? ' <small class="b-muted">incl. ' + A.b27Darts + ' Bob\'s 27 darts</small>' : '') + '</h3>' + (A.doubles.att ? '<div class="b-regions">' + A.doubleRegions.map(function (r) {
         return '<div class="b-region ' + r.region + '"><b>' + (r.pct != null ? r0(r.pct) + '%' : '–') + '</b><span>' + r.name + '</span><small>' + r.hits + '/' + r.att + '</small></div>';
       }).join('') + '<div class="b-region-c">' + U.pct(A.doubles.pct, 0) + '<small>all</small></div></div>' +
         '<div class="b-chiplist">' + A.perDouble.slice(0, 8).map(function (p) { return '<span class="b-pill">D' + p.seg + ' <b>' + r0(p.pct) + '%</b> <small>' + p.hits + '/' + p.att + '</small></span>'; }).join('') + '</div>'
@@ -1316,6 +1319,12 @@
     btn.addEventListener('click', function () { atwView.mode = 'atw'; U.go('tips', { playerId: playerId, mode: 'atw' }); });
     wrap.analysis = A;
     return wrap;
+  }
+
+  function playerSelectGrouped(selected, id) {
+    var ps = U.players(), hs = ps.filter(function (p) { return !p.isBot; }), bs = ps.filter(function (p) { return p.isBot; }).sort(function (a, b) { return (a.botLevel || 0) - (b.botLevel || 0); });
+    function opt(p) { return '<option value="' + U.esc(p.id) + '"' + (p.id === selected ? ' selected' : '') + '>' + U.esc(p.name) + '</option>'; }
+    return '<select class="b-select" id="' + (id || 'b-player') + '">' + hs.map(opt).join('') + (bs.length ? '<optgroup label="Bots">' + bs.map(opt).join('') + '</optgroup>' : '') + '</select>';
   }
 
   function dataCounts(pid) {

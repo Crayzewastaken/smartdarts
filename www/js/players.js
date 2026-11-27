@@ -67,12 +67,37 @@
       var add = h('button', { class: 'hdr-btn hdr-text', 'aria-label': 'Add player' }, '+ Add');
       add.addEventListener('click', function () { editPlayer(null, function () { ui.refresh(); }); });
       ui.setActions(add);
-      var players = SD.store.players();
+      var all = SD.store.players();
+      var players = all.filter(function (p) { return !p.isBot; });
+      var botList = all.filter(function (p) { return p.isBot && !p.careerBot; }).sort(function (a, b) { return a.botLevel - b.botLevel; });
+      if (SD.bots) {
+        var lad = SD.bots.ladder('x01');
+        el.appendChild(h('button', { class: 'list-row ladder-link', onclick: function () { ui.go('bots'); } },
+          h('div', { class: 'll-icon', html: '<svg viewBox="0 0 24 24" width="22" height="22"><rect x="4" y="7" width="16" height="12" rx="3" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="9.5" cy="13" r="1.6" fill="currentColor"/><circle cx="14.5" cy="13" r="1.6" fill="currentColor"/><path d="M12 7V4M9 4h6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>' }),
+          h('div', { class: 'lr-main' }, h('div', { class: 'lr-title' }, 'Bot ladder'), h('div', { class: 'lr-sub muted small' }, '20 computer opponents · X01 level ' + lad.unlocked + ' unlocked')),
+          h('span', { class: 'chev' }, '›')));
+      }
+      function botSection() {
+        if (!botList.length) return;
+        el.appendChild(h('div', { class: 'section-head' }, h('h3', null, 'Bots'), h('span', { class: 'muted small' }, botList.length + ' used')));
+        var bl = h('div', { class: 'list bot-list' });
+        botList.forEach(function (p) {
+          var q = quickStats(p.id);
+          var row = h('button', { class: 'list-row' }, ui.avatar(p),
+            h('div', { class: 'lr-main' }, h('div', { class: 'lr-title' }, p.name),
+              h('div', { class: 'lr-sub muted small' }, 'Level ' + p.botLevel + ' bot · ' + q.games + ' games · ' + q.wins + ' wins')),
+            h('span', { class: 'chev' }, '›'));
+          row.addEventListener('click', function () { ui.go('player', { id: p.id }); });
+          bl.appendChild(row);
+        });
+        el.appendChild(bl);
+      }
       if (!players.length) {
         el.appendChild(h('div', { class: 'empty' },
           h('h3', null, 'No players yet'),
           h('p', { class: 'muted' }, 'Add yourself and your friends to start tracking games and stats.'),
           h('button', { class: 'btn btn-primary', onclick: function () { editPlayer(null, function () { ui.refresh(); }); } }, 'Add player')));
+        botSection();
         return;
       }
       var list = h('div', { class: 'list' });
@@ -88,6 +113,7 @@
       });
       el.appendChild(list);
       el.appendChild(h('button', { class: 'btn btn-ghost btn-block', style: { marginTop: '12px' }, onclick: function () { editPlayer(null, function () { ui.refresh(); }); } }, '+ Add player'));
+      botSection();
     }
   });
 
@@ -99,7 +125,7 @@
       var q = quickStats(p.id);
       el.appendChild(h('div', { class: 'card player-hero', style: { '--pc': p.color } },
         ui.avatar(p, 'lg'),
-        h('div', null, h('div', { class: 'hero-name' }, p.name), h('div', { class: 'muted small' }, 'Joined ' + new Date(p.createdAt || Date.now()).toLocaleDateString()))));
+        h('div', null, h('div', { class: 'hero-name' }, p.name), h('div', { class: 'muted small' }, p.isBot ? 'Computer opponent · level ' + p.botLevel + (SD.bots ? ' · 3-dart avg ~' + SD.bots.LEVELS[p.botLevel].avg3 : '') : 'Joined ' + new Date(p.createdAt || Date.now()).toLocaleDateString()))));
       var grid = h('div', { class: 'stat-grid' });
       [['Games', q.games], ['Wins', q.wins], ['Win %', q.multi ? Math.round(q.wins / q.multi * 100) + '%' : '–'], ['3-dart avg', q.x01 ? q.avg3.toFixed(1) : '–'],
         ['180s', q.c180], ['Best finish', q.hiFin || '–'], ['ATW best', q.atwBest != null ? q.atwBest + ' darts' : '–'], ['X01 games', q.x01]].forEach(function (s) {
@@ -110,8 +136,9 @@
       btns.appendChild(h('button', { class: 'btn btn-primary btn-block', onclick: function () { ui.go('stats', { playerId: p.id }); } }, 'Detailed stats & heatmap'));
       btns.appendChild(h('button', { class: 'btn btn-ghost btn-block', onclick: function () { ui.go('tips', { playerId: p.id }); } }, 'Coaching tips'));
       btns.appendChild(h('button', { class: 'btn btn-ghost btn-block', onclick: function () { ui.go('history', { playerId: p.id }); } }, 'Game history'));
+      if (p.isBot && SD.bots) btns.appendChild(h('button', { class: 'btn btn-ghost btn-block', onclick: function () { ui.go('bots'); } }, 'Bot ladder'));
       btns.appendChild(h('div', { class: 'row gap' },
-        h('button', { class: 'btn btn-ghost', style: { flex: 1 }, onclick: function () { editPlayer(p, function () { ui.refresh(); }); } }, 'Edit'),
+        p.isBot ? null : h('button', { class: 'btn btn-ghost', style: { flex: 1 }, onclick: function () { editPlayer(p, function () { ui.refresh(); }); } }, 'Edit'),
         h('button', { class: 'btn btn-danger', style: { flex: 1 }, onclick: function () {
           ui.confirm('Delete ' + p.name + '? Their past games stay in history.', { ok: 'Delete', danger: true }).then(function (ok) {
             if (!ok) return;

@@ -115,7 +115,7 @@
       c180: 0, c140: 0, c100: 0, bestLeg: null, bestLegAny: null, atwBest: null, atwGames: 0,
       dblAtt: 0, dblHit: 0, trbAtt: 0, trbHit: 0, darts: [], buckets: [0, 0, 0, 0, 0],
       turns: 0, busts: 0, finishZoneTurns: 0, legsPlayed: 0, perGame: [], best180Game: 0, bestGameAvg: null,
-      x01Games: 0
+      x01Games: 0, b27Games: 0, b27Scores: [], b27Dbl: {}
     };
   }
 
@@ -197,6 +197,19 @@
         gs.atwDarts = a.finishedAtDart;
       }
       (g.turns || []).forEach(function (t) { if (t.playerId === pid) gs.darts += (t.darts || []).length; });
+    } else if (g.type === 'bobs27') {
+      var b = b27Result(g, pid);
+      (g.turns || []).forEach(function (t) { if (t.playerId === pid) gs.darts += (t.darts || []).length; });
+      gs.b27 = b.score; gs.b27Valid = b.valid;
+      if (fin && b.valid) { acc.b27Games++; acc.b27Scores.push(b.score); }
+      (g.turns || []).forEach(function (t) {
+        if (t.playerId !== pid) return;
+        (t.darts || []).forEach(function (d) {
+          var tg = d.target; if (!tg) return;
+          var o = acc.b27Dbl[tg.seg] || (acc.b27Dbl[tg.seg] = [0, 0]);
+          o[1]++; if (hitTarget(d)) o[0]++;
+        });
+      });
     }
 
     // dart-level (all types)
@@ -211,6 +224,20 @@
     });
     acc.perGame.push(gs);
     return gs;
+  }
+
+  /* Bob's 27 final score for pid; valid = completed or went out (not abandoned half-way) */
+  function b27Result(g, pid) {
+    var b = g.bobs27 && g.bobs27[pid], score = null, out = false, rounds = 0;
+    if (SD.bobs27 && SD.bobs27.state) {
+      var st = SD.bobs27.state(g).players[pid];
+      if (st) { score = st.score; out = st.out; rounds = st.roundsPlayed; }
+    } else if (b) { score = b.score; out = b.out; }
+    if (score == null) {
+      score = 27; (g.turns || []).forEach(function (t) { if (t.playerId === pid) { score += t.score || 0; rounds++; } });
+    }
+    var total = g.settings && g.settings.includeBull === false ? 20 : 21;
+    return { score: score, valid: !!g.finishedAt && (out || rounds >= total || !g.endedEarly) };
   }
 
   function finalize(acc) {
@@ -248,7 +275,13 @@
       legsPlayed: acc.legsPlayed,
       bestGameAvg: acc.bestGameAvg,
       most180sInGame: acc.best180Game,
-      perGame: acc.perGame
+      perGame: acc.perGame,
+      b27Games: acc.b27Games,
+      b27Best: acc.b27Scores.length ? Math.max.apply(null, acc.b27Scores) : null,
+      b27Avg: acc.b27Scores.length ? acc.b27Scores.reduce(function (a, b) { return a + b; }, 0) / acc.b27Scores.length : null,
+      b27Scores: acc.b27Scores.slice(),
+      b27PerDouble: Object.keys(acc.b27Dbl).map(function (k) { var v = acc.b27Dbl[k]; return { seg: +k, hits: v[0], att: v[1], pct: v[1] ? v[0] / v[1] * 100 : null }; })
+        .sort(function (a, b) { return (a.seg === 25 ? 99 : a.seg) - (b.seg === 25 ? 99 : b.seg); })
     };
     r.bestLeg501 = acc.bestLeg;
     return r;
@@ -318,7 +351,8 @@
     _oneDartFinish: oneDartFinish,
     _hitTarget: hitTarget,
     _gameTime: gameTime,
-    _isDoubleTarget: isDoubleTarget
+    _isDoubleTarget: isDoubleTarget,
+    _b27Result: b27Result
   };
 
   /* ATW hit relative to the dart's own target: mult 1 on 1–20 = any bed of that number, green = either bull */
@@ -341,6 +375,21 @@
     g.setAttribute('class', 'b-hm-atw');
     g.innerHTML = miss + hit; // hits on top
     svg.appendChild(g);
+  }
+
+  /* player <select>: people first, bots in their own group */
+  function playerSelectGrouped(selected, id) {
+    var ps = U.players(), hs = ps.filter(function (p) { return !p.isBot; }), bs = ps.filter(function (p) { return p.isBot; }).sort(function (a, b) { return (a.botLevel || 0) - (b.botLevel || 0); });
+    function opt(p) { return '<option value="' + U.esc(p.id) + '"' + (p.id === selected ? ' selected' : '') + '>' + U.esc(p.name) + '</option>'; }
+    return '<select class="b-select" id="' + (id || 'b-player') + '">' + hs.map(opt).join('') + (bs.length ? '<optgroup label="Bots">' + bs.map(opt).join('') + '</optgroup>' : '') + '</select>';
+  }
+  function firstHuman() { var ps = U.players(); return (ps.filter(function (p) { return !p.isBot; })[0] || ps[0] || {}).id; }
+  function b27Grid(list) {
+    if (!list.length) return '<div class="b-muted b-center b-pad">No Bob\'s 27 darts yet.</div>';
+    return '<div class="b27-grid b-b27-pct">' + list.map(function (x) {
+      var p = x.pct || 0, cls = !x.att ? 'na' : p >= 40 ? 'h3' : p >= 25 ? 'h2' : p >= 10 ? 'h1' : 'h0';
+      return '<span class="b27-gc ' + cls + '" title="' + x.hits + '/' + x.att + '"><i>' + (x.seg === 25 ? 'Bull' : 'D' + x.seg) + '</i>' + Math.round(p) + '%</span>';
+    }).join('') + '</div>';
   }
 
   /* ---------- 'stats' route ---------- */
@@ -418,17 +467,17 @@
       return;
     }
     var pid = params.playerId || view.playerId || U.lastPlayer;
-    if (!pid || !U.player(pid)) pid = ps[0].id;
+    if (!pid || !U.player(pid)) pid = firstHuman();
     view.playerId = pid; U.lastPlayer = pid;
 
     function draw() {
       var since = view.period === '7' ? Date.now() - 7 * DAY : view.period === '30' ? Date.now() - 30 * DAY : 0;
       var opts = { type: view.type === 'all' ? undefined : view.type, since: since || undefined };
       var s = forPlayer(view.playerId, opts);
-      var tr = view.type === 'atw' ? [] : trend(view.playerId, { since: since || undefined });
+      var tr = view.type === 'atw' || view.type === 'bobs27' ? [] : trend(view.playerId, { since: since || undefined });
       var html = '';
-      html += '<div class="b-toolbar">' + U.playerSelect(view.playerId, 'b-stats-player') + '</div>';
-      html += '<div class="b-filters">' + U.chips('type', [['all', 'All'], ['x01', 'X01'], ['atw', 'Around the World']], view.type) +
+      html += '<div class="b-toolbar">' + playerSelectGrouped(view.playerId, 'b-stats-player') + '</div>';
+      html += '<div class="b-filters">' + U.chips('type', [['all', 'All'], ['x01', 'X01'], ['atw', 'ATW'], ['bobs27', "Bob's 27"]], view.type) +
         U.chips('period', [['all', 'All time'], ['30', '30 days'], ['7', '7 days']], view.period) + '</div>';
 
       if (!s.darts.length && !s.games) {
@@ -438,6 +487,24 @@
         return;
       }
 
+      if (view.type === 'bobs27') {
+        var dAll = s.b27PerDouble.reduce(function (a, x) { a[0] += x.hits; a[1] += x.att; return a; }, [0, 0]);
+        html += '<div class="b-tiles">' +
+          tile('Best score', s.b27Best != null ? String(s.b27Best) : '–', s.b27Games ? s.b27Games + ' game' + (s.b27Games === 1 ? '' : 's') : '', 'accent') +
+          tile('Average', s.b27Avg != null ? U.fmt(s.b27Avg, 0) : '–', s.b27Scores.length ? 'last ' + s.b27Scores[s.b27Scores.length - 1] : '') +
+          tile('Doubles hit', dAll[1] ? U.pct(dAll[0] / dAll[1] * 100) : '–', dAll[1] ? dAll[0] + '/' + dAll[1] : '') +
+          '</div>';
+        if (s.b27Scores.length) {
+          var last = s.b27Scores.slice(-12), mx = Math.max.apply(null, last.map(function (x) { return Math.abs(x); })) || 1;
+          html += '<section class="b-card"><h3 class="b-h3">Recent scores</h3><div class="b-b27-bars">' + last.map(function (x) {
+            return '<div class="b-b27-bar' + (x <= 0 ? ' neg' : '') + '"><i style="height:' + Math.max(4, Math.abs(x) / mx * 100).toFixed(0) + '%"></i><span>' + x + '</span></div>';
+          }).join('') + '</div></section>';
+        }
+        html += '<section class="b-card"><h3 class="b-h3">Hit rate per double <small class="b-muted">Bob\'s 27 darts</small></h3>' + b27Grid(s.b27PerDouble) + '</section>';
+        html += '<button class="b-btn primary b-wide" data-act="tips">🎯 Doubles coaching for ' + U.esc(U.pname(view.playerId)) + '</button>';
+        root.innerHTML = html;
+        return;
+      }
       html += '<div class="b-tiles">' +
         tile('3-dart avg', U.fmt(s.avg3), s.x01Darts ? s.x01Darts + ' darts' : '', 'accent') +
         tile('First 9 avg', U.fmt(s.first9), s.restAvg != null ? 'rest ' + U.fmt(s.restAvg) : '') +
@@ -470,8 +537,9 @@
         ['Doubles hit rate', s.doubleAttempts ? U.pct(s.doublesPct) + ' (' + s.doubleHits + '/' + s.doubleAttempts + ')' : null],
         ['Trebles hit rate', s.trebleAttempts ? U.pct(s.trebleRate) + ' (' + s.trebleHits + '/' + s.trebleAttempts + ')' : null],
         ['Around the World best', s.atwBestDarts != null ? s.atwBestDarts + ' darts' : null],
+        ["Bob's 27 best", s.b27Best != null ? s.b27Best + (s.b27Avg != null ? ' (avg ' + U.fmt(s.b27Avg, 0) + ')' : '') : null],
         ['Legs won', s.legsWon],
-        ['Games played', s.games + (s.atwGames ? ' (' + s.atwGames + ' ATW)' : '')]
+        ['Games played', s.games + (s.atwGames || s.b27Games ? ' (' + [s.atwGames ? s.atwGames + ' ATW' : '', s.b27Games ? s.b27Games + " Bob's 27" : ''].filter(Boolean).join(', ') + ')' : '')]
       ];
       html += '<section class="b-card"><h3 class="b-h3">Records</h3><div class="b-records">' + rec.map(function (r) {
         return '<div class="b-rec"><span>' + U.esc(r[0]) + '</span><b>' + (r[1] == null || r[1] === '' ? '–' : U.esc(r[1])) + '</b></div>';
@@ -486,7 +554,7 @@
 
     U.on(root, 'change', '#b-stats-player', function (e, t) { view.playerId = t.value; U.lastPlayer = t.value; draw(); });
     U.on(root, 'click', '[data-chip]', function (e, t) { view[t.getAttribute('data-chip')] = t.getAttribute('data-val'); draw(); });
-    U.on(root, 'click', '[data-act="tips"]', function () { U.go('tips', { playerId: view.playerId, mode: view.type === 'atw' ? 'atw' : undefined }); });
+    U.on(root, 'click', '[data-act="tips"]', function () { U.go('tips', { playerId: view.playerId, mode: view.type === 'atw' ? 'atw' : view.type === 'bobs27' ? 'x01' : undefined }); });
     U.on(root, 'click', '[data-act="atw-tips"]', function () { U.go('tips', { playerId: view.playerId, mode: 'atw' }); });
     U.on(root, 'click', '[data-act="play"]', function () { U.go('home'); });
     draw();

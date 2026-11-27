@@ -77,6 +77,14 @@
   var FORMATS = { knockout: 'Knockout', roundrobin: 'Round robin', groups_ko: 'Groups + knockout' };
   var MIN_P = 3, MAX_P = 32;
 
+  function humans() { return U.players().filter(function (p) { return !p.isBot; }); }
+  /* players offered in the tournament picker: humans, then non-career bots */
+  function pickable(selected) {
+    var ps = U.players();
+    return ps.filter(function (p) { return !p.isBot; }).concat(ps.filter(function (p) {
+      return p.isBot && (!p.careerKey || (selected || []).indexOf(p.id) >= 0);
+    }).sort(function (a, b) { return (a.botLevel || 0) - (b.botLevel || 0); }));
+  }
   function uid() { return (SD.store && SD.store.uid) ? SD.store.uid() : 'm' + Math.random().toString(36).slice(2, 10); }
   function getT(id) { return (SD.store && SD.store.tournament) ? SD.store.tournament(id) : null; }
   function saveT(t) { if (SD.store && SD.store.saveTournament) return SD.store.saveTournament(t) || t; return t; }
@@ -462,6 +470,43 @@
     SD.games.startX01({ playerIds: [m.p1, m.p2], settings: matchSettings(t, m), tournamentId: tid, matchId: mid, onFinish: onFinish });
   }
 
+  /* ---------- bots: simulate bot-vs-bot matches ---------- */
+  function isBotId(id) { var p = id && U.player(id); return !!(p && p.isBot); }
+  function botMatch(m) { return isReady(m) && isBotId(m.p1) && isBotId(m.p2); }
+  function canSimulate() { return !!(SD.bots && typeof SD.bots.simulateX01 === 'function'); }
+  /* simulated games are stored without board positions to keep localStorage small */
+  function compactGame(g) {
+    (g.turns || []).forEach(function (t) {
+      t.darts = (t.darts || []).map(function (d) { var o = { seg: d.seg, mult: d.mult, points: d.points }; if (d.target) o.target = { seg: d.target.seg, mult: d.target.mult }; return o; });
+    });
+    g.simulated = true;
+    return g;
+  }
+  /* simulate one ready bot-vs-bot match inside t (mutates t, saves the game; caller resolves + saves t) */
+  function simulateInto(t, m) {
+    if (!canSimulate() || !botMatch(m)) return false;
+    var live = liveGame(t, m);
+    if (live && SD.store.deleteGame) SD.store.deleteGame(live.id);   // an abandoned "watch" game
+    var g = SD.bots.simulateX01({ playerIds: [m.p1, m.p2], settings: matchSettings(t, m), tournamentId: t.id, matchId: m.id });
+    if (!g || !g.winnerId) return false;
+    if (!g.finishedAt) g.finishedAt = Date.now();
+    g = SD.store.saveGame(compactGame(g)) || g;
+    return applyGame(t, m, g);
+  }
+  /* simulate every ready bot-vs-bot match accepted by filter (repeats as new matches become ready). Returns count. */
+  function simulateAll(t, filter) {
+    var n = 0, guard = 0;
+    while (guard++ < 64) {
+      var ms = t.matches.filter(function (m) { return botMatch(m) && (!filter || filter(m)); });
+      if (!ms.length) break;
+      var any = false;
+      ms.forEach(function (m) { if (simulateInto(t, m)) { n++; any = true; } });
+      resolve(t);
+      if (!any) break;
+    }
+    return n;
+  }
+
   /* ---------- naming ---------- */
   function koRoundName(r, R) {
     var fromEnd = R - r;
@@ -589,7 +634,7 @@
   /* ---------- rendering: list + create ---------- */
   var createState = null;
   function newCreateState() {
-    return { name: 'Cup #' + (allT().length + 1), format: 'knockout', draw: 'random', playerIds: U.players().map(function (p) { return p.id; }).slice(0, MAX_P),
+    return { name: 'Cup #' + (allT().filter(function (t) { return !t.career; }).length + 1), format: 'knockout', draw: 'random', playerIds: humans().map(function (p) { return p.id; }).slice(0, MAX_P),
       settings: { startScore: 501, doubleOut: true, doubleIn: false, legs: 3, legsMode: 'bo' },
       len: { def: { legs: 3, mode: 'bo' }, group: null, ko: {} } };
   }
@@ -611,12 +656,13 @@
     el.appendChild(root);
 
     function draw() {
-      var ts = allT().slice().sort(function (a, b) {
+      var ts = allT().filter(function (t) { return !t.career; }).sort(function (a, b) {
         if ((a.status === 'complete') !== (b.status === 'complete')) return a.status === 'complete' ? 1 : -1;
         return U.toTime(b.createdAt) - U.toTime(a.createdAt);
       });
       var html = '';
       if (createState) { html += createForm(); root.innerHTML = html; mountLengths(createState); return; }
+      html += careerCardHtml();
       html += '<button class="b-btn primary b-wide" data-act="new">＋ New tournament</button>';
       if (!ts.length) {
         html += U.empty('🏆', 'No tournaments yet', 'Create a knockout cup, a round-robin league or a group stage with knockout finals.');
@@ -636,7 +682,7 @@
     }
 
     function createForm() {
-      var c = createState, ps = U.players();
+      var c = createState, ps = pickable(c.playerIds);
       var st = c.settings;
       var html = '<section class="b-card b-form"><h3 class="b-h3">New tournament</h3>' +
         '<label class="b-field"><span>Name</span><input class="b-input" id="b-t-name" maxlength="40" value="' + U.esc(c.name) + '"></label>' +
@@ -649,13 +695,15 @@
         '<button type="button" class="b-chip' + (st.doubleOut ? ' on' : '') + '" data-toggle="doubleOut">Double out</button>' +
         '<button type="button" class="b-chip' + (st.doubleIn ? ' on' : '') + '" data-toggle="doubleIn">Double in</button></div></div>' +
         '<div class="b-field"><span>Players <b class="' + (c.playerIds.length >= MIN_P && c.playerIds.length <= MAX_P ? 'b-ok' : 'b-bad') + '">' + c.playerIds.length + ' selected</b> <small class="b-muted">(' + MIN_P + '–' + MAX_P + ')</small></span>';
-      if (ps.length < MIN_P) {
+      if (ps.length < MIN_P && !SD.bots) {
         html += '<div class="b-hint">You need at least ' + MIN_P + ' players. <button type="button" class="b-link" data-act="players">Add players</button></div>';
       } else {
+        if (ps.length < MIN_P) html += '<div class="b-hint">You need at least ' + MIN_P + ' players — add players or fill the field with bots.</div>';
         html += '<div class="b-pick">' + ps.map(function (p) {
           var on = c.playerIds.indexOf(p.id) >= 0;
-          return '<button type="button" class="b-pick-item' + (on ? ' on' : '') + '" data-pick="' + U.esc(p.id) + '">' + U.dot(p.id) + '<span>' + U.esc(p.name) + '</span><i>' + (on ? '✓' : '') + '</i></button>';
-        }).join('') + '</div><div class="b-row"><button type="button" class="b-link" data-act="all">Select all</button><button type="button" class="b-link" data-act="none">Clear</button></div>';
+          return '<button type="button" class="b-pick-item' + (on ? ' on' : '') + (p.isBot ? ' bot' : '') + '" data-pick="' + U.esc(p.id) + '">' + U.dot(p.id) + '<span>' + (p.isBot ? '🤖 ' : '') + U.esc(p.name) + '</span><i>' + (on ? '✓' : '') + '</i></button>';
+        }).join('') + '</div><div class="b-row"><button type="button" class="b-link" data-act="all">Select all</button><button type="button" class="b-link" data-act="none">Clear</button>' +
+          (SD.bots && SD.bots.player ? '<button type="button" class="b-btn sm" data-act="addbot">＋ Add bot</button>' : '') + '</div>';
       }
       html += '</div><div class="b-actions"><button type="button" class="b-btn" data-act="cancel">Cancel</button>' +
         '<button type="button" class="b-btn primary" data-act="create"' + (c.playerIds.length >= MIN_P && c.playerIds.length <= MAX_P ? '' : ' disabled') + '>Create</button></div></section>';
@@ -712,6 +760,7 @@
       if (t.hasAttribute('data-open')) { U.go('tournament', { id: t.getAttribute('data-open') }); return; }
       if (act === 'new') { createState = newCreateState(); draw(); return; }
       if (act === 'players') { U.go('players'); return; }
+      if (act === 'career') { U.go('career'); return; }
       if (!createState) return;
       var nm = root.querySelector('#b-t-name'); if (nm) createState.name = nm.value;
       if (act === 'cancel') { createState = null; draw(); return; }
@@ -729,7 +778,19 @@
         if (rk === 'group') createState.len.group = null; else delete createState.len.ko[+rk.slice(1)];
         draw(); return;
       }
-      if (act === 'all') { createState.playerIds = U.players().map(function (p) { return p.id; }).slice(0, MAX_P); draw(); return; }
+      if (act === 'all') { createState.playerIds = pickable(createState.playerIds).map(function (p) { return p.id; }).slice(0, MAX_P); draw(); return; }
+      if (act === 'addbot') {
+        if (createState.playerIds.length >= MAX_P) { U.toast('Maximum ' + MAX_P + ' players'); return; }
+        var pick = SD.bots.pickLevel ? SD.bots.pickLevel({ mode: 'x01', allowAll: true, title: 'Add a bot to the field' }) : (SD.bobs27 ? SD.bobs27.pickBotLevel('x01', { allowAll: true }) : Promise.resolve(null));
+        pick.then(function (lvl) {
+          if (!lvl || !createState) return;
+          var bp = SD.bots.player(lvl);
+          if (bp && createState.playerIds.indexOf(bp.id) < 0) createState.playerIds.push(bp.id);
+          else if (bp) U.toast(bp.name + ' is already in');
+          draw();
+        });
+        return;
+      }
       if (act === 'none') { createState.playerIds = []; draw(); return; }
       if (t.hasAttribute('data-pick')) {
         var id = t.getAttribute('data-pick'), ix = createState.playerIds.indexOf(id);
@@ -767,9 +828,11 @@
 
   /* ---------- rendering: detail ---------- */
   function pLine(t, m, pid, legs, isWinner) {
-    var nm = pid ? U.esc(U.pname(pid)) : (m.bye && m.round === 1 ? '<i class="b-muted">bye</i>' : '<i class="b-muted">TBD</i>');
+    var bp = pid && U.player(pid);
+    var lvl = bp && bp.isBot ? '<small class="b-lvl">L' + bp.botLevel + '</small>' : '';
+    var nm = bp && bp.isBot ? U.esc(String(bp.name).replace(/\s*\(L\d+\)$/, '')) : pid ? U.esc(U.pname(pid)) : (m.bye && m.round === 1 ? '<i class="b-muted">bye</i>' : '<i class="b-muted">TBD</i>');
     return '<div class="b-mp' + (isWinner ? ' win' : '') + (m.winnerId && pid && !isWinner ? ' lose' : '') + '">' + (pid ? U.dot(pid) : '<span class="b-dot b-dot-empty"></span>') +
-      '<span class="b-mp-name">' + nm + '</span><span class="b-mp-legs">' + (legs != null && !m.bye ? legs : '') + '</span></div>';
+      '<span class="b-mp-name">' + nm + '</span>' + lvl + '<span class="b-mp-legs">' + (legs != null && !m.bye ? legs : '') + '</span></div>';
   }
 
   function matchCard(t, m, opts) {
@@ -777,11 +840,19 @@
     var ready = isReady(m) && t.status !== 'complete';
     var inprog = ready && !!liveGame(t, m);
     var len = m.bye ? '' : '<span class="b-len" title="' + U.esc(matchLenText(t, m, false)) + '">' + U.esc(matchLenText(t, m, true)) + '</span>';
-    var html = '<div class="b-match' + (ready ? ' ready' : '') + (m.winnerId ? ' done' : '') + (m.bye ? ' bye' : '') + '" data-mid="' + U.esc(m.id) + '">';
+    var mine = t.career && (m.p1 === t.career.userId || m.p2 === t.career.userId);
+    var html = '<div class="b-match' + (ready ? ' ready' : '') + (m.winnerId ? ' done' : '') + (m.bye ? ' bye' : '') + (mine ? ' mine' : '') + '" data-mid="' + U.esc(m.id) + '">';
     if (opts.label) html += '<div class="b-match-lbl"><span>' + U.esc(opts.label) + '</span>' + len + '</div>';
     else if (len) html += '<div class="b-match-lbl b-match-lbl-len">' + len + '</div>';
     html += pLine(t, m, m.p1, m.legs1, m.winnerId && m.winnerId === m.p1) + pLine(t, m, m.p2, m.legs2, m.winnerId && m.winnerId === m.p2);
-    if (ready) {
+    var bb = ready && isBotId(m.p1) && isBotId(m.p2);
+    if (ready && bb && canSimulate()) {
+      html += '<div class="b-match-act"><button type="button" class="b-btn sm primary" data-sim="' + U.esc(m.id) + '">⚡ Simulate</button>' +
+        (t.career ? '' : '<button type="button" class="b-link" data-play="' + U.esc(m.id) + '">' + (inprog ? 'Resume' : 'Watch') + '</button>') + '</div>';
+    } else if (ready && t.career) {
+      html += '<div class="b-match-act">' + (inprog ? '<span class="b-badge live">Live</span>' : '') +
+        '<button type="button" class="b-btn sm primary" data-play="' + U.esc(m.id) + '">' + (inprog ? '▶ Resume' : '▶ Play') + '</button></div>';
+    } else if (ready) {
       html += '<div class="b-match-act">' + (inprog ? '<span class="b-badge live">' + (opts.compact ? 'Live' : 'In progress') + '</span>' : '') +
         '<button type="button" class="b-btn sm primary" data-play="' + U.esc(m.id) + '">' + (inprog ? '▶ Resume' : '▶ Play') + '</button>' +
         (opts.compact ? '<button type="button" class="b-link" data-manual="' + U.esc(m.id) + '">Result</button></div>'
@@ -789,7 +860,7 @@
     } else if (m.winnerId && !m.bye) {
       html += '<div class="b-match-act">' + (m.manual ? '<span class="b-muted b-small">entered manually</span>' : '') +
         (m.gameId ? '<button type="button" class="b-link" data-game="' + U.esc(m.gameId) + '">Details</button>' : '') +
-        '<button type="button" class="b-link" data-manual="' + U.esc(m.id) + '">Edit</button></div>';
+        (t.career ? '' : '<button type="button" class="b-link" data-manual="' + U.esc(m.id) + '">Edit</button>') + '</div>';
     }
     return html + '</div>';
   }
@@ -838,18 +909,27 @@
         return;
       }
       t = reconcile(t);
-      var editable = t.status !== 'complete' && stagesOf(t.format, koRoundCount(t)).some(function (s) { return !stageStarted(t, s.key); });
-      var html = '<div class="b-thead"><div><h2 class="b-h2">' + U.esc(t.name) + '</h2><div class="b-muted b-small">' + U.esc(FORMATS[t.format] || t.format) + ' · ' + t.playerIds.length + ' players · ' + U.esc(rulesText(t.settings)) + '</div></div>' +
+      var credit = null;
+      if (t.career) { var ck = careerTick(t); t = ck.t; credit = ck.credit; }
+      var editable = !t.career && t.status !== 'complete' && stagesOf(t.format, koRoundCount(t)).some(function (s) { return !stageStarted(t, s.key); });
+      var html = '<div class="b-thead"><div><h2 class="b-h2">' + (t.career ? '<span class="b-tier-badge">Career ' + (t.career.tier + 1) + '/' + TIERS.length + '</span>' : '') + U.esc(t.name) + '</h2><div class="b-muted b-small">' + U.esc(FORMATS[t.format] || t.format) + ' · ' + t.playerIds.length + ' players · ' + U.esc(rulesText(t.settings)) + (t.career ? ' · bots L' + TIERS[t.career.tier].lo + '–L' + TIERS[t.career.tier].hi : '') + '</div></div>' +
         '<div class="b-lenbar"><div class="b-lenbar-txt"><span class="b-muted">Match length</span><b>' + U.esc(lengthsSummary(t)) + '</b></div>' +
         (editable ? '<button type="button" class="b-btn sm" data-act="lengths">Edit match lengths</button>' : '') + '</div></div>';
-      if (t.winnerId) {
+      if (t.career) html += careerStatusHtml(t);
+      if (t.winnerId && !(t.career && t.winnerId !== t.career.userId)) {
         html += '<div class="b-champ"><div class="b-champ-trophy">🏆</div><div class="b-champ-lbl">Champion</div><div class="b-champ-name" style="color:' + U.esc(U.pcolor(t.winnerId)) + '">' + U.esc(U.pname(t.winnerId)) + '</div>' +
           '<div class="b-champ-sub">' + U.esc(t.name) + (t.completedAt ? ' · ' + U.esc(U.date(t.completedAt)) : '') + '</div><div class="b-confetti" aria-hidden="true">' + confetti() + '</div></div>';
       } else {
-        var next = t.matches.filter(isReady).sort(function (a, b) { return order(a) - order(b); })[0];
+        var readyAll = t.matches.filter(isReady).sort(function (a, b) { return order(a) - order(b); });
+        var next = t.career ? readyAll.filter(function (m) { return m.p1 === t.career.userId || m.p2 === t.career.userId; })[0]
+          : (readyAll.filter(function (m) { return !(isBotId(m.p1) && isBotId(m.p2)); })[0] || readyAll[0]);
         var p = progress(t);
-        html += '<div class="b-prog lg"><div style="width:' + (p.total ? p.done / p.total * 100 : 0) + '%"></div></div><div class="b-muted b-small b-center">' + p.done + ' of ' + p.total + ' matches played</div>';
-        if (next) html += '<section class="b-card b-next"><h3 class="b-h3">Next match · ' + U.esc(matchLabel(t, next)) + ' <small class="b-muted">' + U.esc(matchLenText(t, next, false)) + '</small></h3>' + matchCard(t, next) + '</section>';
+        if (!(t.career && t.winnerId)) html += '<div class="b-prog lg"><div style="width:' + (p.total ? p.done / p.total * 100 : 0) + '%"></div></div><div class="b-muted b-small b-center">' + p.done + ' of ' + p.total + ' matches played</div>';
+        if (next && !t.winnerId) html += '<section class="b-card b-next"><h3 class="b-h3">' + (t.career ? 'Your match' : 'Next match') + ' · ' + U.esc(matchLabel(t, next)) + ' <small class="b-muted">' + U.esc(matchLenText(t, next, false)) + '</small></h3>' + matchCard(t, next) + '</section>';
+        var sims = t.matches.filter(botMatch);
+        if (sims.length && canSimulate() && !t.winnerId) {
+          html += '<button type="button" class="b-btn b-wide b-simall" data-act="simall">⚡ Simulate ' + (t.career ? 'other matches' : 'bot matches') + ' (' + sims.length + ')</button>';
+        }
       }
 
       // tabs for groups_ko
@@ -881,7 +961,8 @@
           });
         }
       }
-      html += '<button type="button" class="b-btn danger b-wide" data-act="delete">Delete tournament</button>';
+      if (t.career) html += '<button type="button" class="b-btn b-wide" data-act="career">Career overview</button>';
+      html += '<button type="button" class="b-btn danger b-wide" data-act="delete">' + (t.career ? (t.status === 'complete' || t.career.result ? 'Delete this run' : 'Abandon run') : 'Delete tournament') + '</button>';
       root.innerHTML = html;
       // keep the bracket scrolled to the current round
       var sc = root.querySelector('.b-bracket-scroll');
@@ -892,6 +973,7 @@
           if (col) sc.scrollLeft = Math.max(0, sc.scrollLeft + col.getBoundingClientRect().left - sc.getBoundingClientRect().left - 14);
         }
       }
+      if (credit) setTimeout(function () { trophyScreen(t, credit); }, 250);
     }
 
     function order(m) { return (m.stage === 'ko' ? 1000 : 0) + m.round * 50 + (m.index || 0) + (m.group || 0) * 0.1; }
@@ -943,19 +1025,34 @@
       if (b && b.parentNode) b.parentNode.removeChild(b);
     }
 
-    U.on(root, 'click', '[data-play],[data-manual],[data-game],[data-act],[data-chip]', function (e, el2) {
+    U.on(root, 'click', '[data-play],[data-manual],[data-game],[data-act],[data-chip],[data-sim]', function (e, el2) {
       var t = getT(tid);
       if (el2.hasAttribute('data-chip')) { view.tab = el2.getAttribute('data-val'); draw(); return; }
       var act = el2.getAttribute('data-act');
       if (act === 'list') { U.go('tournaments'); return; }
+      if (act === 'career') { U.go('career'); return; }
       if (!t) return;
+      if (act === 'retry' && t.career) { startCareer(t.career.userId, t.career.tier); return; }
+      if (act === 'nexttier' && t.career) { startCareer(t.career.userId, Math.min(TIERS.length - 1, t.career.tier + 1)); return; }
+      if (el2.hasAttribute('data-sim')) {
+        var sm = findMatch(t, el2.getAttribute('data-sim'));
+        if (sm && simulateInto(t, sm)) { resolve(t); saveT(t); U.toast(U.pname(sm.winnerId) + ' wins ' + sm.legs1 + '–' + sm.legs2); }
+        draw(); return;
+      }
+      if (act === 'simall') {
+        var n = simulateAll(t, t.career ? careerSimFilter(t) : null);
+        saveT(t); U.toast(n + ' match' + (n === 1 ? '' : 'es') + ' simulated');
+        draw(); return;
+      }
       if (act === 'delete') {
-        var ask = (SD.ui && SD.ui.confirm) ? SD.ui.confirm('Delete "' + t.name + '"? Played games stay in your history.') : Promise.resolve(window.confirm('Delete tournament?'));
+        var msg = t.career ? (t.career.result || t.status === 'complete' ? 'Delete this ' + t.name + ' run? Your own games stay in your history.' : 'Abandon this ' + t.name + ' run? It counts as not finished.')
+          : 'Delete "' + t.name + '"? Played games stay in your history.';
+        var ask = (SD.ui && SD.ui.confirm) ? SD.ui.confirm(msg) : Promise.resolve(window.confirm('Delete tournament?'));
         ask.then(function (ok) {
           if (!ok) return;
-          if (SD.store && SD.store.deleteTournament) SD.store.deleteTournament(t.id);
-          U.toast('Tournament deleted');
-          U.go('tournaments');
+          deleteTournament(t);
+          U.toast(t.career ? 'Run removed' : 'Tournament deleted');
+          U.go(t.career ? 'career' : 'tournaments');
         });
         return;
       }
@@ -977,8 +1074,271 @@
     return s;
   }
 
+  /* =====================================================================
+   * Career mode: 6 knockout tiers vs bots, unlocked in order. Progress in settings.career:
+   *   { playerId, byPlayer: { [pid]: { unlocked: tierIndex, titles:[{tier, at, tid}], runs:[{tier, tid, at, result, round}], active: tid|null } } }
+   * Career tournaments are normal Tournament records with t.career = { tier, userId, result:null|'won'|'out', outRound, lostTo, credited }.
+   * ===================================================================== */
+  var TIERS = [
+    { key: 'pub', name: 'Pub Night', size: 8, start: 301, lo: 2, hi: 6, legs: [3, 3, 5], icon: '🍺', blurb: 'Friday night at the local. Short 301 matches.' },
+    { key: 'club', name: 'Club Championship', size: 8, start: 501, lo: 5, hi: 9, legs: [3, 5, 7], icon: '🎯', blurb: 'The club\'s best, over 501.' },
+    { key: 'county', name: 'County Open', size: 16, start: 501, lo: 8, hi: 12, legs: [3, 5, 5, 7], icon: '🏅', blurb: 'A 16-player open draw.' },
+    { key: 'national', name: 'National Open', size: 16, start: 501, lo: 11, hi: 15, legs: [5, 5, 7, 9], icon: '🥈', blurb: 'The best amateurs in the country.' },
+    { key: 'protour', name: 'Pro Tour Event', size: 32, start: 501, lo: 14, hi: 18, legs: [5, 5, 7, 7, 9], icon: '⭐', blurb: 'A 32-player floor event against tour pros.' },
+    { key: 'worlds', name: 'World Championship', size: 32, start: 501, lo: 16, hi: 20, legs: [7, 7, 9, 9, 11], icon: '🏆', blurb: 'The big one. Long matches, the world\'s best.' }
+  ];
+  var CAREER_KEEP = 2; // career runs whose simulated bot games are kept (older ones keep their results only)
+  /* career bot names: first × last name grid; (level, k) → a unique combination (injective for k < 37) */
+  var BOT_FIRST = ['Dave', 'Gary', 'Steve', 'Mick', 'Tony', 'Paul', 'Kev', 'Lee', 'Andy', 'Rob', 'Wayne', 'Dean', 'Phil', 'Jim', 'Nick',
+    'Jo', 'Kim', 'Sue', 'Anna', 'Lisa', 'Emma', 'Kate', 'Nina', 'Tina', 'Zoe', 'Lars', 'Jan', 'Luca', 'Sam', 'Kai'];
+  var BOT_LAST = ['Morris', 'Price', 'Walsh', 'Doyle', 'Barnes', 'Hughes', 'Turner', 'Parker', 'Cole', 'Fletcher', 'Carter', 'Mills', 'Rowe', 'Kelly', 'Shaw',
+    'Gray', 'Webb', 'Nolan', 'Byrne', 'Hale', 'Moss', 'Fraser', 'Dunn', 'Booth', 'Lowe', 'Quinn', 'de Vries', 'Becker', 'Romano', 'Okoro'];
+  function botName(level, k) {
+    var i = level * 37 + (k * 11) % 37;
+    return BOT_FIRST[i % 30] + ' ' + BOT_LAST[(Math.floor(i / 30) + 7 * (i % 30)) % 30];   // still one-to-one for i < 900
+  }
+
+  function careerData() {
+    var c = (SD.store && SD.store.settings && SD.store.settings().career) || {};
+    if (!c.byPlayer || typeof c.byPlayer !== 'object') c.byPlayer = {};
+    return c;
+  }
+  function saveCareer(c) { if (SD.store && SD.store.saveSettings) SD.store.saveSettings({ career: c }); }
+  function careerOf(c, pid) {
+    var r = c.byPlayer[pid] || (c.byPlayer[pid] = {});
+    if (typeof r.unlocked !== 'number') r.unlocked = 0;
+    if (!Array.isArray(r.titles)) r.titles = [];
+    if (!Array.isArray(r.runs)) r.runs = [];
+    if (r.active === undefined) r.active = null;
+    return r;
+  }
+  function careerPlayerId() {
+    var c = careerData(), hs = humans();
+    if (c.playerId && hs.some(function (p) { return p.id === c.playerId; })) return c.playerId;
+    return hs.length === 1 ? hs[0].id : null;
+  }
+  function careerBot(level, k) {
+    var key = 'L' + level + '-' + k;
+    var ex = U.players().filter(function (p) { return p.isBot && p.careerKey === key; })[0];
+    if (ex) return ex;
+    // make sure the ladder bot of this level exists first, so SD.bots.player(level) keeps finding it (not a career bot)
+    if (SD.bots && SD.bots.player) SD.bots.player(level);
+    var L = SD.bots && SD.bots.LEVELS ? SD.bots.LEVELS[level] : null;
+    var name = botName(level, k) + ' (L' + level + ')';
+    return SD.store.savePlayer({ name: name, color: (L && L.color) || '#64748b', isBot: true, botLevel: level, careerKey: key, careerBot: true });
+  }
+  /** bot level for a bracket slot that would meet the user in round r of R: rises from the bottom to the top of the tier range */
+  function slotLevel(T, r, R) {
+    if (r === 1) return Math.random() < 0.75 ? T.lo : T.lo + 1;
+    var base = T.lo + (T.hi - T.lo) * (r - 1) / Math.max(1, R - 1);
+    return Math.max(T.lo, Math.min(T.hi, Math.round(base + (Math.random() * 1.4 - 0.7))));
+  }
+  function startCareer(pid, tier) {
+    var T = TIERS[tier];
+    if (!T || !pid) return null;
+    if (!SD.bots || !SD.bots.LEVELS || !canSimulate()) { U.toast('Bots are not available in this build'); return null; }
+    var c = careerData(), me = careerOf(c, pid);
+    if (tier > me.unlocked) { U.toast('Win ' + TIERS[tier - 1].name + ' first'); return null; }
+    var old = me.active && getT(me.active);
+    if (old && !old.career.result && old.status !== 'complete') deleteTournament(old, true);
+    c = careerData(); me = careerOf(c, pid);
+    var N = T.size, R = Math.round(Math.log(N) / Math.LN2), u = Math.floor(Math.random() * N);
+    var slots = [], used = {};
+    for (var j = 0; j < N; j++) {
+      if (j === u) { slots.push(pid); continue; }
+      var r = Math.floor(Math.log(j ^ u) / Math.LN2) + 1, lv = slotLevel(T, r, R);
+      used[lv] = (used[lv] || 0);
+      slots.push(careerBot(lv, used[lv]++).id);
+    }
+    var ord = seedOrder(N), seeded = [];
+    for (var k = 0; k < N; k++) seeded[ord[k] - 1] = slots[k];
+    var rl = { ko: {}, mode: { ko: {} } };
+    T.legs.forEach(function (l, i) { rl.ko[i + 1] = l; rl.mode.ko[i + 1] = 'bo'; });
+    var runNo = me.runs.filter(function (x) { return x.tier === tier; }).length + 1;
+    var t = { id: uid(), name: T.name, format: 'knockout', playerIds: slots.slice(), settings: { startScore: T.start, doubleOut: true, doubleIn: false, legs: T.legs[0], legsMode: 'bo' },
+      createdAt: Date.now(), status: 'active', winnerId: null, draw: 'career', matches: [], groups: null, koRounds: 0, roundLegs: rl,
+      career: { tier: tier, userId: pid, run: runNo, result: null, credited: false } };
+    t.seeds = seeded.slice();
+    buildKO(t, seeded);
+    resolve(t);
+    t = saveT(t);
+    me.active = t.id;
+    c.playerId = pid;
+    saveCareer(c);
+    pruneCareer();
+    U.go('tournament', { id: t.id });
+    return t;
+  }
+  function userMatches(t) { var id = t.career.userId; return t.matches.filter(function (m) { return m.stage === 'ko' && (m.p1 === id || m.p2 === id); }); }
+  /* bot matches simulated automatically: everything before the round of the user's next match (or everything once the user is out) */
+  function careerSimFilter(t) {
+    var id = t.career.userId, um = userMatches(t);
+    var lost = um.some(function (m) { return m.winnerId && m.winnerId !== id; });
+    if (lost) return null;
+    var pend = um.filter(function (m) { return !m.winnerId; }).sort(function (a, b) { return a.round - b.round; })[0];
+    var r = pend ? pend.round : 99;
+    return function (m) { return m.round <= r; };
+  }
+  function careerTick(t) {
+    var cr = t.career, id = cr.userId, credit = null, changed = false;
+    var um = userMatches(t);
+    var lostM = um.filter(function (m) { return m.winnerId && m.winnerId !== id; })[0];
+    var pend = um.filter(function (m) { return !m.winnerId; }).sort(function (a, b) { return a.round - b.round; })[0];
+    var autoRound = lostM ? 99 : pend ? pend.round - 1 : 99;
+    if (t.matches.some(function (m) { return botMatch(m) && m.round <= autoRound; })) {
+      if (simulateAll(t, function (m) { return m.round <= autoRound; })) changed = true;
+    }
+    var c = careerData(), me = careerOf(c, id), csave = false;
+    if (t.winnerId === id && !cr.credited) {
+      cr.credited = true; cr.result = 'won'; changed = true;
+      var newly = t.career.tier + 1 < TIERS.length && me.unlocked < t.career.tier + 1;
+      me.unlocked = Math.max(me.unlocked, Math.min(TIERS.length - 1, cr.tier + 1));
+      me.titles.push({ tier: cr.tier, at: Date.now(), tid: t.id });
+      me.runs.push({ tier: cr.tier, tid: t.id, at: Date.now(), result: 'won' });
+      if (me.active === t.id) me.active = null;
+      csave = true;
+      credit = { tier: cr.tier, unlocked: newly ? cr.tier + 1 : null, titles: me.titles.filter(function (x) { return x.tier === cr.tier; }).length };
+    } else if (lostM && !cr.result) {
+      cr.result = 'out'; cr.outRound = lostM.round; cr.lostTo = lostM.winnerId; changed = true;
+      me.runs.push({ tier: cr.tier, tid: t.id, at: Date.now(), result: 'out', round: lostM.round });
+      if (me.active === t.id) me.active = null;
+      csave = true;
+    }
+    if (changed) t = saveT(t);
+    if (csave) saveCareer(c);
+    return { t: t, credit: credit };
+  }
+  function careerStatusHtml(t) {
+    var cr = t.career, T = TIERS[cr.tier], html = '';
+    if (cr.result === 'out') {
+      var lm = userMatches(t).filter(function (m) { return m.winnerId && m.winnerId !== cr.userId; })[0];
+      var sc = lm ? (lm.p1 === cr.userId ? lm.legs1 + '–' + lm.legs2 : lm.legs2 + '–' + lm.legs1) : '';
+      html += '<section class="b-card b-career-out"><div class="b-co-icon">💔</div><h3 class="b-h3">Knocked out in the ' + U.esc(koRoundName(cr.outRound, t.koRounds)) + '</h3>' +
+        '<p class="b-muted">Lost ' + U.esc(sc) + ' to ' + U.dot(cr.lostTo) + '<b>' + U.esc(U.pname(cr.lostTo)) + '</b>.' + (t.winnerId ? ' ' + U.esc(U.pname(t.winnerId)) + ' went on to win ' + U.esc(T.name) + '.' : '') + '</p>' +
+        '<div class="b-actions"><button type="button" class="b-btn" data-act="career">Career</button><button type="button" class="b-btn primary" data-act="retry">↻ Try again</button></div></section>';
+    } else if (cr.result === 'won') {
+      var nt = TIERS[cr.tier + 1];
+      html += '<section class="b-card b-career-won"><h3 class="b-h3">🏆 ' + U.esc(T.name) + ' champion!</h3>' +
+        (nt ? '<p class="b-muted">' + U.esc(nt.name) + ' is unlocked: ' + nt.size + ' players, bots L' + nt.lo + '–L' + nt.hi + '.</p><div class="b-actions"><button type="button" class="b-btn" data-act="career">Career</button><button type="button" class="b-btn primary" data-act="nexttier">Next tier ›</button></div>'
+          : '<p class="b-muted">You are the World Champion — the top of the career ladder.</p><div class="b-actions"><button type="button" class="b-btn primary" data-act="career">Career</button></div>') + '</section>';
+    }
+    return html;
+  }
+  function trophyScreen(t, credit) {
+    if (!SD.ui || !SD.ui.modal) return;
+    var T = TIERS[credit.tier], nt = credit.unlocked != null ? TIERS[credit.unlocked] : null;
+    var body = '<div class="b-trophy"><div class="b-trophy-cup">' + T.icon + '</div><div class="b-trophy-title">' + U.esc(T.name) + ' Champion</div>' +
+      '<div class="b-trophy-sub">' + U.esc(U.pname(t.career.userId)) + (credit.titles > 1 ? ' · title #' + credit.titles : '') + '</div>' +
+      (nt ? '<div class="b-trophy-unlock">🔓 Unlocked: <b>' + U.esc(nt.name) + '</b></div>' : credit.tier === TIERS.length - 1 ? '<div class="b-trophy-unlock">👑 World Champion — career complete!</div>' : '') +
+      '<div class="b-confetti" aria-hidden="true">' + confetti() + '</div></div>';
+    var acts = [{ label: 'Bracket' }];
+    if (nt) acts.push({ label: 'Play next ›', primary: true, onClick: function () { setTimeout(function () { startCareer(t.career.userId, credit.unlocked); }, 0); } });
+    else acts.push({ label: 'Career', primary: true, onClick: function () { U.go('career'); } });
+    SD.ui.modal({ title: 'Trophy!', body: body, className: 'b-trophy-modal', actions: acts });
+  }
+  /* delete a tournament; for career runs also drop its simulated bot games and the active pointer */
+  function deleteTournament(t, quiet) {
+    if (t.career) {
+      U.games(function (g) { return g.tournamentId === t.id && g.simulated; }).forEach(function (g) { SD.store.deleteGame(g.id); });
+      var c = careerData(), me = careerOf(c, t.career.userId);
+      if (me.active === t.id) { me.active = null; saveCareer(c); }
+    }
+    if (SD.store && SD.store.deleteTournament) SD.store.deleteTournament(t.id);
+  }
+  /* keep storage bounded: simulated games of older career runs are deleted (match results stay in the bracket) */
+  function pruneCareer() {
+    var runs = allT().filter(function (t) { return t.career; }).sort(function (a, b) { return U.toTime(b.createdAt) - U.toTime(a.createdAt); });
+    runs.slice(CAREER_KEEP).forEach(function (t) {
+      var gs = U.games(function (g) { return g.tournamentId === t.id && g.simulated; });
+      if (!gs.length) return;
+      gs.forEach(function (g) { SD.store.deleteGame(g.id); });
+      var ids = {}; gs.forEach(function (g) { ids[g.id] = 1; });
+      t.matches.forEach(function (m) { if (m.gameId && ids[m.gameId]) m.gameId = null; });
+      saveT(t);
+    });
+  }
+  function tierMeta(T) {
+    return T.size + ' players · ' + T.start + ' · ' + T.legs.map(function (l, i) { return i === T.legs.length - 1 ? 'F Bo' + l : 'Bo' + l; }).filter(function (x, i, a) { return i === 0 || i === a.length - 1; }).join(' → ') + ' · bots L' + T.lo + '–L' + T.hi;
+  }
+
+  /* ---------- 'career' route ---------- */
+  function renderCareer(el) {
+    el.innerHTML = '';
+    var root = document.createElement('div');
+    root.className = 'b-page b-career';
+    el.appendChild(root);
+    function draw() {
+      var pid = careerPlayerId(), hs = humans(), html = '';
+      if (!SD.bots || !canSimulate()) {
+        root.innerHTML = U.empty('🤖', 'Bots unavailable', 'Career mode needs computer opponents, which are not available in this build.');
+        return;
+      }
+      html += '<section class="b-card b-career-hero"><div class="b-ch-top"><div><div class="b-muted b-small">Career mode</div><h2 class="b-h2">From the pub to the Worlds</h2></div><div class="b-ch-cup">🏆</div></div>' +
+        '<p class="b-muted b-small">Six knockout tournaments against computer players. Win one to unlock the next — lose a match and the run is over.</p>';
+      if (!pid) {
+        html += '<button type="button" class="b-btn primary b-wide" data-act="who">' + (hs.length ? 'Choose who is playing' : 'Add yourself to start') + '</button></section>';
+        root.innerHTML = html; return;
+      }
+      var c = careerData(), me = careerOf(c, pid);
+      html += '<div class="b-ch-who">' + U.dot(pid) + '<b>' + U.esc(U.pname(pid)) + '</b>' + (hs.length > 1 ? '<button type="button" class="b-link" data-act="who">Change</button>' : '') +
+        '<span class="b-ch-titles">' + me.titles.length + ' title' + (me.titles.length === 1 ? '' : 's') + '</span></div></section>';
+      var act = me.active && getT(me.active);
+      if (act && !act.career.result && act.status !== 'complete') {
+        var um = userMatches(act).filter(function (m) { return !m.winnerId; }).sort(function (a, b) { return a.round - b.round; })[0];
+        html += '<button type="button" class="b-career-cont" data-open="' + U.esc(act.id) + '"><span class="b-cc-ic">' + TIERS[act.career.tier].icon + '</span><span class="b-cc-main"><b>Continue ' + U.esc(act.name) + '</b><small>' +
+          (um ? 'Next: ' + U.esc(koRoundName(um.round, act.koRounds)) + (um.p1 && um.p2 ? ' vs ' + U.esc(U.pname(um.p1 === pid ? um.p2 : um.p1)) : '') : 'In progress') + '</small></span><span class="b-cc-go">›</span></button>';
+      }
+      html += '<div class="b-tiers">' + TIERS.map(function (T, i) {
+        var won = me.titles.filter(function (x) { return x.tier === i; }).length, locked = i > me.unlocked;
+        var st = locked ? '<span class="b-tier-lock">🔒</span>' : won ? '<span class="b-tier-won">🏆' + (won > 1 ? '×' + won : '') + '</span>' : '<span class="b-tier-play">Play ›</span>';
+        return '<button type="button" class="b-tier' + (locked ? ' locked' : '') + (won ? ' won' : '') + (i === me.unlocked && !won ? ' next' : '') + '" data-tier="' + i + '">' +
+          '<span class="b-tier-n">' + (i + 1) + '</span><span class="b-tier-ic">' + T.icon + '</span><span class="b-tier-main"><b>' + U.esc(T.name) + '</b><small>' + U.esc(tierMeta(T)) + '</small></span>' + st + '</button>';
+      }).join('') + '</div>';
+      var runs = me.runs.slice(-6).reverse();
+      if (runs.length) {
+        html += '<section class="b-card"><h3 class="b-h3">Recent runs</h3><div class="b-runs">' + runs.map(function (r) {
+          var t = getT(r.tid);
+          return '<button type="button" class="b-run"' + (t ? ' data-open="' + U.esc(r.tid) + '"' : ' disabled') + '><span>' + TIERS[r.tier].icon + ' ' + U.esc(TIERS[r.tier].name) + '</span><span class="' + (r.result === 'won' ? 'b-ok' : 'b-muted') + '">' +
+            (r.result === 'won' ? 'Champion' : 'Out in ' + (t ? koShortName(r.round, t.koRounds) : 'R' + r.round)) + '</span><small class="b-muted">' + U.esc(U.date(r.at)) + '</small></button>';
+        }).join('') + '</div></section>';
+      }
+      root.innerHTML = html;
+    }
+    function choose() {
+      if (!SD.ui || !SD.ui.pickPlayers) return;
+      SD.ui.pickPlayers({ min: 1, max: 1, bots: false, title: 'Who is playing the career?', selected: careerPlayerId() ? [careerPlayerId()] : [] }).then(function (ids) {
+        if (!ids || !ids[0]) return;
+        var c = careerData(); c.playerId = ids[0]; saveCareer(c); draw();
+      });
+    }
+    U.on(root, 'click', '[data-act],[data-tier],[data-open]', function (e, t) {
+      if (t.getAttribute('data-act') === 'who') { choose(); return; }
+      if (t.hasAttribute('data-open')) { U.go('tournament', { id: t.getAttribute('data-open') }); return; }
+      var i = +t.getAttribute('data-tier'), pid = careerPlayerId();
+      if (!pid) { choose(); return; }
+      var c = careerData(), me = careerOf(c, pid), T = TIERS[i];
+      if (i > me.unlocked) { U.toast('Win ' + TIERS[i - 1].name + ' to unlock'); return; }
+      var act = me.active && getT(me.active);
+      if (act && act.career.tier === i && !act.career.result && act.status !== 'complete') { U.go('tournament', { id: act.id }); return; }
+      var msg = T.blurb + ' ' + tierMeta(T) + '.' + (act && !act.career.result ? ' Your ' + act.name + ' run will be abandoned.' : '');
+      var ask = SD.ui && SD.ui.confirm ? SD.ui.confirm(msg, { title: T.icon + ' ' + T.name, ok: 'Start' }) : Promise.resolve(true);
+      ask.then(function (ok) { if (ok) startCareer(pid, i); });
+    });
+    draw();
+  }
+  function careerCardHtml() {
+    if (!SD.bots || !canSimulate()) return '';
+    var pid = careerPlayerId(), me = pid ? careerOf(careerData(), pid) : null;
+    var T = TIERS[me ? me.unlocked : 0], act = me && me.active && getT(me.active);
+    var sub = act && !act.career.result ? 'Continue ' + act.name : me && me.titles.length ? 'Next: ' + T.name + ' · ' + me.titles.length + ' title' + (me.titles.length === 1 ? '' : 's') : 'Start at ' + T.name;
+    return '<button type="button" class="b-career-card" data-act="career"><span class="b-cc-ic">' + T.icon + '</span><span class="b-cc-main"><b>Career</b><small>' + U.esc(sub) + '</small></span>' +
+      '<span class="b-cc-steps">' + TIERS.map(function (x, i) { return '<i class="' + (me && me.titles.some(function (y) { return y.tier === i; }) ? 'won' : me && i <= me.unlocked ? 'open' : '') + '"></i>'; }).join('') + '</span><span class="b-cc-go">›</span></button>';
+  }
+
+  SD.career = { TIERS: TIERS, start: startCareer, data: careerData, playerId: careerPlayerId, tick: function (tid) { var t = getT(tid); return t && t.career ? careerTick(t).t : t; } };
+
   SD.tournament = {
-    create: createTournament, resolve: resolve, table: table, recordGame: recordGame, reconcile: reconcile,
+    create: createTournament, resolve: resolve, simulateAll: simulateAll, deleteTournament: deleteTournament, table: table, recordGame: recordGame, reconcile: reconcile,
     roundName: koRoundName, seedOrder: seedOrder, legsFor: legsFor, modeFor: modeFor, matchSettings: matchSettings,
     lengthsSummary: lengthsSummary, stageStarted: stageStarted, chooseGroups: chooseGroups, rrSchedule: rrSchedule, isReady: isReady,
     setManualResult: function (tid, mid, legs1, legs2) {
@@ -993,5 +1353,6 @@
   if (SD.ui && SD.ui.register) {
     SD.ui.register('tournaments', { title: 'Tournaments', tab: 'cups', render: renderList });
     SD.ui.register('tournament', { title: 'Tournament', tab: 'cups', render: renderDetail });
+    SD.ui.register('career', { title: 'Career', tab: 'cups', render: renderCareer });
   }
 })();

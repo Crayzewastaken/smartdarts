@@ -72,6 +72,9 @@
 
   /* ---------- Elo ---------- */
   var ELO_START = 1000, ELO_K = 32;
+  /* bots have a fixed, seeded rating by level so that beating them moves a human's rating sensibly */
+  function botRating(level) { return 600 + (+level || 1) * 45; }
+  function botLevelOf(pid) { var p = U.player(pid); return p && p.isBot ? (p.botLevel || 1) : 0; }
 
   function gameTime(g) { return U.toTime(g.finishedAt) || U.toTime(g.startedAt) || 0; }
   function tScore(t) { return (SD.stats && SD.stats._turnScore) ? SD.stats._turnScore(t) : (t.bust ? 0 : (t.score || 0)); }
@@ -104,11 +107,19 @@
   /* Replay finished multi-player X01 games in date order. Returns {pid: {rating, games, peak, history:[{date, rating}]}} */
   function ratings() {
     var R = {};
-    function get(p) { return R[p] || (R[p] = { rating: ELO_START, games: 0, peak: ELO_START, wins: 0, history: [] }); }
+    var botLv = {};
+    U.players().forEach(function (p) { if (p.isBot) botLv[p.id] = p.botLevel || 1; });
+    function get(p) {
+      if (R[p]) return R[p];
+      var r0 = botLv[p] ? botRating(botLv[p]) : ELO_START;
+      return (R[p] = { rating: r0, games: 0, peak: r0, wins: 0, history: [], bot: !!botLv[p], fixed: !!botLv[p] });
+    }
     U.players().forEach(function (p) { get(p.id); });
     var list = U.games(function (g) { return g.type === 'x01' && g.finishedAt && (g.playerIds || []).length >= 2 && g.winnerId; })
       .slice().sort(function (a, b) { return gameTime(a) - gameTime(b); });
     list.forEach(function (g) {
+      // bot-only games cannot change any rating (bots are fixed)
+      if ((g.playerIds || []).every(function (id) { return botLv[id]; })) return;
       var ord = finishOrder(g);
       var n = ord.length, k = ELO_K / (n - 1);
       var delta = {};
@@ -126,7 +137,7 @@
       var t = gameTime(g);
       ord.forEach(function (o) {
         var r = get(o.pid);
-        r.rating += delta[o.pid];
+        if (!r.fixed) r.rating += delta[o.pid];
         r.games++;
         if (o.win) r.wins++;
         if (r.rating > r.peak) r.peak = r.rating;
@@ -155,6 +166,7 @@
     { key: 'highestFinish', label: 'High finish', short: 'HF', fmt: String, desc: true },
     { key: 'bestLegDarts', label: 'Best leg', short: 'Darts', fmt: function (v) { return v + ' darts'; }, desc: false },
     { key: 'atwBestDarts', label: 'ATW best', short: 'Darts', fmt: function (v) { return v + ' darts'; }, desc: false },
+    { key: 'b27Best', label: "Bob's 27", short: 'B27', fmt: String, desc: true },
     { key: 'titles', label: 'Titles', short: 'Cups', fmt: function (v) { return v + (v === 1 ? ' title' : ' titles'); }, desc: true }
   ];
 
@@ -170,31 +182,32 @@
       case 'highestFinish': return 'high visit ' + (s.highestScore || '–');
       case 'bestLegDarts': return s.bestLeg501 != null ? '501' : 'any start';
       case 'atwBestDarts': return s.atwGames + ' ATW games';
+      case 'b27Best': return 'avg ' + U.fmt(s.b27Avg, 0) + ' · ' + s.b27Games + ' games';
       case 'titles': return row.games + ' games';
     }
     return '';
   }
 
-  function buildRows() {
-    var R = ratings(), T = titles();
-    return U.players().map(function (p) {
+  function buildRows(opts) {
+    var R = ratings(), T = titles(), withBots = !!(opts && opts.bots);
+    return U.players().filter(function (p) { return withBots || !p.isBot; }).map(function (p) {
       var s = SD.stats ? SD.stats.forPlayer(p.id) : null;
       if (!s) return null;
       var r = R[p.id] || { rating: ELO_START, games: 0, peak: ELO_START };
       return {
-        pid: p.id, s: s, games: s.games, eloGames: r.games, eloPeak: r.peak,
+        pid: p.id, s: s, games: s.games, eloGames: r.games, eloPeak: r.peak, bot: !!p.isBot, botLevel: p.botLevel,
         v: {
           elo: r.games ? r.rating : null,
           avg3: s.avg3, first9: s.first9, checkoutPct: s.checkoutAttempts ? s.checkoutPct : null,
           count180: s.x01Darts ? s.count180 : null, wins: s.multiGames ? s.wins : null, winPct: s.winPct,
-          highestFinish: s.highestFinish, bestLegDarts: s.bestLegDarts, atwBestDarts: s.atwBestDarts,
+          highestFinish: s.highestFinish, bestLegDarts: s.bestLegDarts, atwBestDarts: s.atwBestDarts, b27Best: s.b27Best,
           titles: T[p.id] || (s.games ? 0 : null)
         }
       };
     }).filter(Boolean);
   }
 
-  var view = { metric: 'avg3', minGames: 0 };
+  var view = { metric: 'avg3', minGames: 0, bots: false };
 
   function renderLeaderboard(el) {
     el.innerHTML = '';
@@ -208,7 +221,7 @@
       U.on(root, 'click', '[data-act="players"]', function () { U.go('players'); });
       return;
     }
-    var rows = buildRows();
+    var rows = buildRows({ bots: view.bots });
 
     function draw() {
       var m = METRICS.filter(function (x) { return x.key === view.metric; })[0] || METRICS[1];
@@ -221,7 +234,7 @@
         var d = m.desc ? b.v[m.key] - a.v[m.key] : a.v[m.key] - b.v[m.key];
         return d || (b.games - a.games) || U.pname(a.pid).localeCompare(U.pname(b.pid));
       });
-      var unranked = eligible.filter(function (r) { return r.v[m.key] == null; });
+      var unranked = eligible.filter(function (r) { return r.v[m.key] == null && !r.bot; });
       // competition ranking (ties share a rank)
       var rank = 0, prev = null;
       ranked.forEach(function (r, i) { if (prev === null || r.v[m.key] !== prev) { rank = i + 1; prev = r.v[m.key]; } r.rank = rank; });
@@ -231,7 +244,9 @@
       }).join('') + '</div>';
       html += '<div class="b-lb-filter"><label>Min. games <select class="b-select sm" id="b-lb-min">' + [0, 1, 3, 5, 10, 20].map(function (n) {
         return '<option value="' + n + '"' + (n === minG ? ' selected' : '') + '>' + (n ? n + '+' : 'Any') + '</option>';
-      }).join('') + '</select></label><span class="b-muted">' + (m.desc ? 'Higher is better' : 'Fewer is better') + '</span></div>';
+      }).join('') + '</select></label>' + (SD.bots || rows.some(function (r) { return r.bot; }) || U.players().some(function (p) { return p.isBot; }) ?
+        '<button type="button" class="b-chip b-botchip' + (view.bots ? ' on' : '') + '" data-act="bots" aria-pressed="' + view.bots + '">🤖 Show bots</button>' : '') +
+        '<span class="b-muted">' + (m.desc ? 'Higher is better' : 'Fewer is better') + '</span></div>';
 
       if (!ranked.length) {
         html += U.empty('🏆', 'No rankings yet', m.key === 'elo' ? 'Ratings need finished X01 games between two or more players.' : 'Nobody has a "' + m.label + '" value yet' + (minG ? ' with ' + minG + '+ games' : '') + '.');
@@ -252,7 +267,7 @@
         html += '<div class="b-lb-list">' + ranked.map(function (r) {
           return '<button type="button" class="b-lb-row' + (r.rank <= 3 ? ' top' + r.rank : '') + '" data-pid="' + U.esc(r.pid) + '">' +
             '<span class="b-lb-rank">' + r.rank + '</span>' + U.dot(r.pid) +
-            '<span class="b-lb-name">' + U.esc(U.pname(r.pid)) + '<small>' + U.esc(sub(m, r.s, r)) + '</small></span>' +
+            '<span class="b-lb-name">' + (r.bot ? '🤖 ' : '') + U.esc(U.pname(r.pid)) + '<small>' + U.esc(r.bot && m.key === 'elo' ? 'fixed bot rating · level ' + r.botLevel : sub(m, r.s, r)) + '</small></span>' +
             '<span class="b-lb-val">' + U.esc(m.fmt(r.v[m.key])) + '</span></button>';
         }).join('') + '</div>';
       }
@@ -261,7 +276,7 @@
       }
       if (m.key === 'elo') {
         html += '<p class="b-muted b-small b-pad">Elo rating: everyone starts at ' + ELO_START + '. Finished X01 games are replayed in date order (K=' + ELO_K +
-          '); multi-player games count as head-to-head results between every pair (winner, then legs won, then lowest score left).</p>';
+          '); multi-player games count as head-to-head results between every pair (winner, then legs won, then lowest score left). Bots have a fixed rating of ' + botRating(1) + ' + 45 per level (L10 = ' + botRating(10) + ', L20 = ' + botRating(20) + '), so beating a bot moves your rating like beating a player of that strength.</p>';
       }
       root.innerHTML = html;
       var tab = root.querySelector('.b-tab.on');
@@ -270,11 +285,12 @@
 
     U.on(root, 'click', '[data-metric]', function (e, t) { view.metric = t.getAttribute('data-metric'); draw(); });
     U.on(root, 'change', '#b-lb-min', function (e, t) { view.minGames = +t.value; draw(); });
+    U.on(root, 'click', '[data-act="bots"]', function () { view.bots = !view.bots; rows = buildRows({ bots: view.bots }); draw(); });
     U.on(root, 'click', '[data-pid]', function (e, t) { U.go('stats', { playerId: t.getAttribute('data-pid') }); });
     draw();
   }
 
-  SD.leaderboard = { ratings: ratings, titles: titles, metrics: METRICS, rows: buildRows };
+  SD.leaderboard = { ratings: ratings, titles: titles, metrics: METRICS, rows: buildRows, botRating: botRating };
 
   if (SD.ui && SD.ui.register) {
     SD.ui.register('leaderboard', { title: 'Rankings', tab: 'ranks', render: renderLeaderboard });
